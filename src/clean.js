@@ -443,7 +443,9 @@ function deleteTargets(cmd, cwd) {
       for (let a of args) {
         if (a.startsWith("-")) continue;
         a = a.replace(/^["']|["']$/g, "");
-        if (/[*?$`%~]|^\(|^@/.test(a)) continue; // not a literal path
+        // Not a literal path: globs, variables, ~ home expansion, subexpressions. A "~" inside
+        // a path is fine (Windows 8.3 short names such as C:\PROGRA~1\).
+        if (/[*?$`%]|^~|^\(|^@/.test(a)) continue;
         if (/^\/[a-z]\//i.test(a)) a = a[1] + ":" + a.slice(2); // Git Bash /e/x -> e:/x
         out.push({ p: path.resolve(cwd || ".", a), absolute: /^([a-z]:[\\/]|\\\\|\/)/i.test(a) });
       }

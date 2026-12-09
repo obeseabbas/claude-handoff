@@ -189,6 +189,11 @@ for (const [name, r] of [["clean", clean], ["clean all", cleanAll]]) {
     check(`${name}: excludes ${m}`, !t.includes(m));
   check(`${name}: passwords redacted (letters-only and digits-only)`, !/hunter|4821/.test(t) && t.includes("password: [REDACTED]"));
 }
+{
+  const { deleteTargets } = require(path.join(__dirname, "..", "src", "clean.js"));
+  const d = deleteTargets('rm -f "C:/Users/RUNNER~1/AppData/x.txt" ~/y.txt $TMP/z *.log', "C:/w");
+  check("delete parser: 8.3 short path kept, ~/ $VAR and globs skipped", d.length === 1 && d[0].absolute && /RUNNER~1/.test(d[0].p));
+}
 check("clean: old task excluded; clean all includes it", !clean.text.includes("OLD-TASK-PROMPT") && cleanAll.text.includes("OLD-TASK-PROMPT"));
 check("clean is smaller than full", clean.text.length < full.text.length);
 
