@@ -1,0 +1,31 @@
+{
+  "name": "claude-handoff",
+  "version": "1.0.0",
+  "description": "Stop paying AI to repeat itself. Export entire Claude Code tasks, subagent reports and project context in one command. Zero extra tokens.",
+  "license": "MIT",
+  "private": true,
+  "bin": {
+    "claude-handoff": "src/install.js"
+  },
+  "files": [
+    "src/"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node tests/redact-test.js && node tests/install-test.js && node tests/clean-test.js",
+    "install-handoff": "node src/install.js",
+    "uninstall-handoff": "node src/install.js --uninstall"
+  },
+  "keywords": [
+    "claude-code",
+    "claude-desktop",
+    "claude-skills",
+    "ai-agents",
+    "context-management",
+    "developer-tools",
+    "token-saving",
+    "chatgpt"
+  ]
+}

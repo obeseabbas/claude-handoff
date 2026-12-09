@@ -1,0 +1,22 @@
+# Dependencies (handoff has none, but keep tooling noise out)
+node_modules/
+
+# Never commit real exports, transcripts or settings
+Claude Handoffs/
+*.jsonl
+settings.json
+settings.json.bak-*
+*.handoff-tmp-*
+.claude/
+
+# Local env and logs
+.env
+.env.*
+*.log
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
