@@ -31,6 +31,12 @@ You need [Node.js](https://nodejs.org) 18 or newer and Claude Code (the CLI, or 
 npx github:obeseabbas/claude-handoff
 ```
 
+To pin a release, add its tag:
+
+```sh
+npx github:obeseabbas/claude-handoff#v1.0.1
+```
+
 Or from a clone:
 
 ```sh

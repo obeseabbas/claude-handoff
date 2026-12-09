@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 — 2026-12-10
+
+- **Fix (Windows):** clean mode's file inventory now recognises deleted files under Windows 8.3 short-name folders such as `C:\PROGRA~1\`. A `~` inside a path was mistaken for home-folder expansion. Only a leading `~` is skipped now. Found by the Windows CI run; a regression check was added.
+
 ## 1.0.0 — 2026-12-09
 
 First public release.

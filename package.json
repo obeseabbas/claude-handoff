@@ -1,6 +1,6 @@
 {
   "name": "claude-handoff",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Stop paying AI to repeat itself. Export entire Claude Code tasks, subagent reports and project context in one command. Zero extra tokens.",
   "license": "MIT",
   "private": true,
