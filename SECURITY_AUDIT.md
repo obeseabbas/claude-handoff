@@ -25,7 +25,7 @@
 3. **Triage.** Duplicate findings from different reviewers were merged; the register shows every original ID. Severity reflects realistic preconditions, not the worst case.
 4. **Fixes.** Only the lead implemented fixes. The rules were: no new dependencies, no broad rewrites, the four commands and the zero-model-request design kept, and the install kept to one command.
 5. **Regression tests.** Most fixed findings have a deterministic check (the register names it; a few are covered only by review or documentation) in `tests/security-test.js` or the existing suites. The checks run in temporary folders and use only synthetic data.
-6. **Re-review.** The fixes were re-reviewed by fresh agents that had not written them, and the fixes for their findings were reviewed again (see [Re-review](#re-review)). The new tests were also run against the code before each round of fixes, to check that they fail there.
+6. **Re-review.** The fixes were re-reviewed by fresh agents that had not written them, and the fixes for their findings were reviewed again twice: a second re-review and a final focused review of the last changes (see [Re-review](#re-review)). The new tests were also run against the code before each round of fixes, to check that they fail there.
 
 ## Threat model
 
@@ -223,4 +223,18 @@ A third fresh agent, which had written none of the fixes, attacked the code afte
 | **RR2-13** | Low | An agent report that quoted the closing `</agent-message>` tag was cut there. | The message runs to the last closing tag (envelope parsing, as RR2-3). | `RR2-3/13` | Fixed |
 | **RR2-14** | Info | (a) Header values could add a second "Markers:" line. (b) `--password` at the end of a block reached into the next line. (c) Some invisible characters were not escaped. (d) Uninstall with nothing installed removed an empty `"hooks": {}`. (e) A user file named `settings.json.handoff-tmp-…` could be deleted. (f) A race in stale-temp cleanup could crash. (g) A deeply nested Agent field crashed clean mode. (h) The clean header and README said all terminal output is left out, though the user's own `!` output is kept. (i) A slow command-check regex on 100 K newlines. | All fixed: header values sanitised; flag pattern limited to one line; more characters escaped; only emptied structures removed; exact temp names; null-safe; string-only fields; wording corrected; regex limited to one line. | `RR2-14a`, `RR2-14g`, `RR2-11/14` | Fixed |
 
-After these fixes, `npm test` passes on Windows 11 (all suites, with 3 POSIX-only checks skipped), and the isolated end-to-end run with real Claude Code makes zero model requests for all four commands. No fourth review was run. The changes in this round are local and each one is covered by a test that failed before it. Even so, a further independent review could find more, as each earlier round did.
+After these fixes, `npm test` passed on Windows 11, and the isolated end-to-end run with real Claude Code made zero model requests for all four commands.
+
+### Final focused review
+
+One more fresh agent, which had written none of the fixes, reviewed only the changes made after the second re-review, looking for new regressions. Its verdict was **CONDITIONAL GO**: fix FR-1 before release, and fix or document FR-2 and FR-3. It confirmed that content can no longer forge, glue onto or erase a marker in any mode, and that the file-gate and installer changes hold.
+
+| ID | Severity | Finding | Resolution | Test | Status |
+|---|---|---|---|---|---|
+| **FR-1** | Low (fails closed) | The new private-key body scan searched for the next escaped `\n` from scratch on every line. A crafted 4.9 MB report file made `/handoff clean` take 104 s, past the 60 s hook timeout, so the export was blocked. The same fix also showed that, when a body exceeded the scan's line cap, lines after the cap were exported. | Line-break positions are cached across the whole scan, so it is linear. The line cap was removed. The same file now exports in under 1 s. | `FR-1` | Fixed |
+| **FR-2** | Low | Regressions from the RR2-12 false-positive fixes: `--user admin:pw` without curl on the same line, XML and `NAME=` keys that hold a password word but also a descriptive word (`<cache_password>`, `REDIS_CACHE_PASSWORD`), and password values shaped like a function call (`Summer(2024)`). | Password-named keys are never treated as descriptive. The `-u`/`--user` rule applies everywhere again, except to numeric ids and `user:user` (`-u 1000:1000`, `-u root:root`). | `FR-2/3` | Fixed |
+| **FR-3** | Low | The narrower credential-variable check showed `echo $DBPASSWORD`, `$GHTOKEN`, `$env:GITHUB_PAT` and similar again. | SECRET, TOKEN and PASSWORD match anywhere in a variable name; KEY, PASS, AUTH and PAT only as a separate part (so `$MONKEY_COUNT` stays visible). | `FR-2/3` | Fixed |
+| **FR-4** | Info | The clean-mode parsers read one notification or agent message per entry, starting at the beginning of the entry's text. Two in one entry, or text before the envelope, would lose a status. | Checked against the maintainer's local Claude Code transcripts: every notification entry starts with the envelope and holds exactly one; the multi-notification and preamble shapes occur only in API request logs, which handoff doesn't read. No change. | n/a | Accepted |
+| **FR-5** | Info | The original full-block PEM rule takes about 2 s per MB of empty key headers. This is unchanged from 1.0.1 and linear. | No change. | n/a | Accepted |
+
+All five review rounds found something, so more issues may remain. That is why this document is not a statement that handoff is secure.

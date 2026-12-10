@@ -1124,6 +1124,42 @@ check("RR2-14g clean mode survives non-string Agent input fields", () => {
   }
 });
 
+// ==========================================================================================
+// Final focused review (FR-*)
+// ==========================================================================================
+
+check("FR-1 private-key body scanning stays linear and leaks nothing on many headers", () => {
+  const B = "MIIEowIBAAKCAQEA" + "u1SU1LfVLPHCozMx" + "H2Mo4lgOEePzNm0t";
+  for (const [name, s] of [
+    ["blocks", ("-----BEGIN RSA PRIVATE KEY-----\n" + (B + "\n").repeat(5)).repeat(4000)],
+    ["empty headers", "-----BEGIN PRIVATE KEY-----\n\n\n".repeat(20000)],
+  ]) {
+    const t0 = Date.now();
+    const o = redact(s);
+    assert.ok(Date.now() - t0 < 3000, `${name}: ${Date.now() - t0} ms`);
+    assert.ok(!o.includes(B), `${name}: key body exported`);
+  }
+});
+
+check("FR-2/3 password names are never treated as descriptive; credential variables stay hidden", () => {
+  for (const [line, secret] of [
+    ["--user admin:Hunter2pw", "Hunter2pw"],
+    ["curl https://x `\n  -u admin:Secr3tpw", "Secr3tpw"],
+    ["<cache_password>hunter</cache_password>", "hunter"],
+    ["<expires_token>abcd1234</expires_token>", "abcd1234"],
+    ["REDIS_CACHE_PASSWORD=correct horse battery", "horse"],
+    ["DB_PASSWORD=Summer(2024)", "Summer"],
+    ["API_KEY=abc123(def)", "abc123"],
+  ]) assert.ok(!redact(line).includes(secret), `not redacted: ${redact(line)}`);
+  for (const line of ["docker run -u 1000:1000 node:20", "docker exec -u root:root web sh", "<max_tokens>4096</max_tokens>", "TOKEN_EXPIRY_SECONDS = 3600"])
+    assert.strictEqual(redact(line), line);
+  const p = project("fr3");
+  const cmds = ["echo $DBPASSWORD", "echo $GHTOKEN", 'echo "$SECRETKEY"', "echo $env:GITHUB_PAT", "Write-Output $env:MYSECRET"];
+  writeTranscript(p, [prompt("go"), ...cmds.flatMap((c, i) => [call("v" + i, "Bash", { command: c }), result("v" + i, "FAKE-VALUE-" + i)]), say("done")]);
+  const r = hook(p, "/handoff");
+  cmds.forEach((c, i) => assert.ok(!r.text.includes("FAKE-VALUE-" + i), `value shown for: ${c}`));
+});
+
 // ---- finish (after the async concurrency check) -------------------------------------------
 concurrency.then(({ outs, files }) => {
   check("EXP-09 twelve concurrent exports: 12 distinct files, no failures", () => {

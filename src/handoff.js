@@ -563,7 +563,11 @@ const SENSITIVE_FILE = /(?:^|[\\/])(?:[^\\/]*\.env|\.env(?!\.(?:example|sample|t
 const CLAUDE_DIR = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"));
 const isInsideDir = (dir, p) => { const r = path.relative(dir, p); return !!r && !r.startsWith("..") && !path.isAbsolute(r); };
 // $env:NAME / $NAME / ${NAME} where NAME is a credential-like variable (not $PWD, $MONKEY_COUNT).
-const SECRET_VAR_RE = /\$(?:env:)?\{?(?:[A-Za-z0-9]+_)*(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|AUTH|CREDENTIALS?|PRIVATE_KEY)(?:_[A-Za-z0-9]+)*\b(?<!\b(?:OLD)?PWD)/i;
+// SECRET, TOKEN and PASSWORD anywhere in the name ($DBPASSWORD, $GHTOKEN); KEY, PASS, AUTH
+// and PAT only as a whole word part ($API_KEY, $GITHUB_PAT, but not $MONKEY_COUNT).
+const SECRET_VAR_RE = /\$(?:env:)?\{?(?:[A-Za-z0-9_]{0,60}(?:SECRET|TOKEN|PASSW(?:OR)?D)|(?:[A-Za-z0-9]{1,60}_){0,8}(?:API_?KEY|KEY|PASS|AUTH|PAT|CREDENTIALS?|PRIVATE_KEY)(?![A-Za-z0-9]))(?<!\b(?:OLD)?PWD)/i;
+// A variable or key name that holds a password or secret (never treated as descriptive).
+const PASSWORD_NAME = /passw|pwd|secret/i;
 const CODE_WORD_RE = /^(?:process|import\.meta|Deno|os|Object|Reflect|crypto|jwt|config|settings|self|this|window|globalThis|app|ctx|context)\.(?:env|environ|keys?)$/i;
 // Tool calls whose result would show a credentials file or environment variables. Their
 // result is replaced with a note. Best effort: a deny-list of common ways, not every way.
@@ -713,7 +717,9 @@ const SECRET_PATTERNS = [
   [/(\b(?:AccountKey|SharedAccessKey|SharedAccessSignature)=)[^;\s"'<>]+/g, "$1" + R],
   [/([?&]sig=)[^&\s"'#<>]+/g, "$1" + R],
   [/(\bjdbc:oracle:[a-z]+:[^\/\s@:"']{1,200}\/)[^@\s"']{1,300}(@)/gi, "$1" + R + "$2"],
-  [/(\b(?:curl|wget|http|https|xh)\b[^\n]{0,200}?[ \t](?:-u|--user)[ \t]+["']?[^\s:"']{1,200}:)([^\s"']+)/gi, "$1" + R],
+  // -u / --user name:password (curl, wget, httpie, ...). Kept: uid:gid and user:group such as
+  // docker's -u 1000:1000 or -u root:root.
+  [/((?:^|\s)(?:-u|--user)[ \t]+["']?([^\s:"']{1,200}):)([^\s"']{1,300})/gm, (all, k, user, p) => (/^\d+$/.test(p) || p === user || isPlaceholder(p) ? all : k + R)],
   [/(\b(?:docker|podman|nerdctl|helm|buildah|skopeo)[ \t][^\n]{0,200}?[ \t](?:-p|--password)[ \t]+)(["']?)[^\s"']+\2/gi, (all, k, q) => (/\blogin\b/i.test(k) ? k + q + R + q : all)],
   [/(\bsshpass[ \t]+-p[ \t]*)(["']?)[^\s"']+\2/gi, "$1$2" + R + "$2"],
   [/(\b(?:sqlcmd|bcp|osql)\b[^\n]{0,300}?[ \t]-P[ \t]*)(["']?)[^\s"']+\2/g, "$1$2" + R + "$2"],
@@ -724,7 +730,7 @@ const SECRET_PATTERNS = [
   [/(ConvertTo-SecureString[ \t]+(?:-String[ \t]+)?)(["'])([^"'\n]+)\2/gi, "$1$2" + R + "$2"],
   [/(\baws[ \t]+configure[ \t]+set[ \t]+\S{0,64}?(?:secret|token|key)\S{0,64}[ \t]+)\S+/gi, "$1" + R],
   [/(\bmachine[ \t]+\S+(?:[ \t]+login[ \t]+\S+)?[ \t]+password[ \t]+)\S+/gi, "$1" + R],
-  [/(<(?:[\w.-]{0,64}:)?[\w.-]{0,64}?(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key|private[_-]?key)[\w.-]{0,64}>)([^<\n]{3,300})(<\/)/gi, (all, open, v, close) => (DESCRIPTIVE_KEY.test(open.replace(/[<>]/g, "")) ? all : open + R + close)],
+  [/(<(?:[\w.-]{0,64}:)?[\w.-]{0,64}?(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key|private[_-]?key)[\w.-]{0,64}>)([^<\n]{3,300})(<\/)/gi, (all, open, v, close) => (DESCRIPTIVE_KEY.test(open.replace(/[<>]/g, "")) && !PASSWORD_NAME.test(open) && !/token(?!s\b|iz)/i.test(open) ? all : open + R + close)],
   [/((?:key|name)[ \t]*=[ \t]*["'][^"'<>\n]{0,64}?(?:passw(?:or)?d|pwd|secret|api[_-]?key|apikey|token|connectionstring)[^"'<>\n]{0,64}["'][^<>\n]{0,200}?\bvalue[ \t]*=[ \t]*["'])([^"'\n]{3,300})/gi, "$1" + R],
   [/((?:key|name)[ \t]*=[ \t]*["'][^"'<>\n]{0,64}?(?:passw(?:or)?d|pwd|secret|token)[^"'<>\n]{0,64}["'][ \t]*>)([^<\n]{3,300})(<)/gi, "$1" + R + "$3"],
   [/(\bdefine[ \t]*\([ \t]*['"][A-Z0-9_]{0,64}?(?:PASSWORD|PASS|PWD|SECRET|KEY|SALT|TOKEN)[A-Z0-9_]{0,64}['"][ \t]*,[ \t]*)(['"])([^'"\n]{3,})\2/g, "$1$2" + R + "$2"],
@@ -732,7 +738,7 @@ const SECRET_PATTERNS = [
   [/((?:^|\s)_auth[ \t]*=[ \t]*)\S+/gm, "$1" + R],
   [/((?:passphrase|mnemonic|seed[_ -]?phrase|recovery[_ -]?phrase)[A-Za-z0-9_\-]{0,40}["']?[ \t]*[:=][ \t]*)(?!["'\[ ])([^\n]{3,})/gi, (all, k, v) => (isPlaceholder(v.trim()) ? all : k + R)],
   // dotenv / env-dump lines (NAME=value to end of line: multi-word values, ";" "(" included)
-  [/^([ \t]*(?:\d+[→\t][ \t]*)?(?:export[ \t]+)?(?:(?:[A-Z][A-Z0-9_]{0,60})?(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SECRET|TOKEN|MNEMONIC)|[A-Z][A-Z0-9_]{0,60}(?:_PW|_PASS|_KEY|_AUTH|_DSN|_WEBHOOK|_PHRASE))[A-Z0-9_]{0,60}[ \t]*=(?![ \t]*["'$])[ \t]*)(?!\[REDACTED)([^\n#]{0,1000}[^\s#])/gm, (all, k, v) => (isPlaceholder(v) || /^[A-Za-z_][\w.]{0,60}\([^()\n]{0,200}\)$/.test(v) || (DESCRIPTIVE_KEY.test(envName(k)) && !/private[_-]?key$/i.test(envName(k))) ? all : k + R)],
+  [/^([ \t]*(?:\d+[→\t][ \t]*)?(?:export[ \t]+)?(?:(?:[A-Z][A-Z0-9_]{0,60})?(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SECRET|TOKEN|MNEMONIC)|[A-Z][A-Z0-9_]{0,60}(?:_PW|_PASS|_KEY|_AUTH|_DSN|_WEBHOOK|_PHRASE))[A-Z0-9_]{0,60}[ \t]*=(?![ \t]*["'$])[ \t]*)(?!\[REDACTED)([^\n#]{0,1000}[^\s#])/gm, (all, k, v) => (isPlaceholder(v) || (!PASSWORD_NAME.test(envName(k)) && (/^[A-Za-z_.]{1,60}\([^()\n]{0,200}\)$/.test(v) || (DESCRIPTIVE_KEY.test(envName(k)) && !/private[_-]?key$/i.test(envName(k))))) ? all : k + R)],
   [/\bsk-ant-[A-Za-z0-9_\-]{10,}/g, R],
   [/(?<![.\w-])sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}/g, (m) => (/\d/.test(m) ? R : m)],
   [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}/g, R],
@@ -800,18 +806,22 @@ function redact(text) {
 }
 
 // A private-key header whose body is not a clean PEM block (quoted lines in code, JSON arrays,
-// echo commands, comment prefixes): the header is replaced and, on up to 5000 following lines,
+// echo commands, comment prefixes): the header is replaced and, on the following lines,
 // every base64 run of 16+ characters, until the END line or two lines without such a run.
 // Linear: each character after a header is looked at a bounded number of times.
 function redactKeyBodies(text) {
   const HDR = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
   const RUN = /[A-Za-z0-9+\/=]{16,}/g;
   let out = "", last = 0, m;
+  // Next real and escaped line break, each searched again only once passed (linear overall).
+  let nl = -2, esc = -2;
   while ((m = HDR.exec(text))) {
     out += text.slice(last, m.index) + "[REDACTED PRIVATE KEY]";
     let pos = m.index + m[0].length, misses = 0;
-    for (let n = 0; n < 5000 && pos < text.length; n++) {
-      const a = text.indexOf("\n", pos), b = text.indexOf("\\n", pos);
+    for (let n = 0; pos < text.length; n++) {
+      if (nl !== -1 && nl < pos) nl = text.indexOf("\n", pos);
+      if (esc !== -1 && esc < pos) esc = text.indexOf("\\n", pos);
+      const a = nl, b = esc;
       let end = a < 0 ? (b < 0 ? text.length : b) : b < 0 ? a : Math.min(a, b);
       const sepLen = end === text.length ? 0 : text.startsWith("\\n", end) && end !== a ? 2 : 1;
       const seg = text.slice(pos, end);
