@@ -112,7 +112,7 @@ Line numbers point to the v1.0.2 code that holds the fix.
 | **EXP-07** (CCI-03) | section markers | Content in files or tool output could forge `---- USER PROMPT ----` markers, and the prompt-injection risk of exports wasn't disclosed. | A random per-export tag on every structural marker, explained in the export header. A prompt-injection section in the README and SECURITY. | `EXP-07` | Mitigated (user awareness) |
 | **PRV-07** | `isGenuinePrompt` (l. 360) | Output of a `!` shell command could be treated as a typed prompt, moving the task boundary and mislabelling content. | Bash input and output entries are excluded. | `PRV-07` | Fixed |
 | **CCI-01** | `install.js` hook entries (l. 79–83), skill text (l. 424) | If the hook couldn't start or timed out, `/handoff` reached the model with the whole conversation. The skill text then gave a wrong cause and fix. | Exec-form hooks, plus `onFailure: "block"` on the `UserPromptExpansion` entry, so `/handoff` is blocked if the hook fails. Neutral skill text. Verified end to end on Claude Code 2.1.340. | `CCI-01` (×2), end-to-end | Fixed. When hooks are *disabled* (by policy, `--bare` or `--safe-mode`), the skill text still reaches the model: a Claude Code limitation, documented. |
-| **SUP-01** | GitHub repository | `main` and the release tags are mutable: there are no rulesets, and releases are not immutable. Installs by tag or branch trust whoever controls the repository. | Docs recommend pinning to a commit SHA, and each release lists SHA-256 hashes. Tag/branch rulesets and immutable releases are recommended to the maintainer. Hashes are published from 1.0.2 on. | n/a | Open (repository settings) |
+| **SUP-01** | GitHub repository | `main` and the release tags are mutable: there are no rulesets, and releases are not immutable. Installs by tag or branch trust whoever controls the repository. | Docs recommend pinning to a commit SHA, and each release lists SHA-256 hashes. Rulesets now protect `main` (no deletion or force-push) and `v*` tags (no deletion or move). Immutable releases are on from 1.0.2. Hashes are published from 1.0.2 on, as `SHA256SUMS.txt` on the release. | n/a | Fixed (repository settings) |
 
 ### Low and Info
 
@@ -144,11 +144,11 @@ Line numbers point to the v1.0.2 code that holds the fix.
 | **PRV-09**, **PRV-10** | Exports had default permissions and showed the home folder path in full. | 0600; home shown as `~`. | `PRV-09`, `PRV-10` | Fixed |
 | **PRV-11**, **PRV-12** | False positives in redaction; tests accepted partial leaks. | Descriptive keys are kept; tests check every token. | `PRV-11`, `PRV-01/02` | Fixed (3 accepted false positives remain) |
 | **PRV-15** | The child process wasn't documented. | Documented. | n/a | Fixed |
-| **SUP-02** | Private vulnerability reporting was off, although SECURITY.md pointed to it. | Recommended to the maintainer. | n/a | Open (repository setting) |
+| **SUP-02** | Private vulnerability reporting was off, although SECURITY.md pointed to it. | Enabled. | n/a | Fixed (repository setting) |
 | **SUP-05** | CI actions weren't pinned. | Pinned to full commit SHAs with `persist-credentials: false`, a timeout and Dependabot. | CI | Fixed |
-| **SUP-06** | The CI badge was red from a cancelled job. | Rerun. | CI | Open (maintainer action) |
+| **SUP-06** | The CI badge was red from a cancelled job. | Superseded: CI on the 1.0.2 commits is green on all six jobs. | CI | Fixed |
 | **SUP-07** | No published checksums. | From 1.0.2 on: SHA-256 of `src/*.js` on the release page, plus the install manifest. | n/a | Fixed at release |
-| **SUP-08** | Dependabot and code scanning were off; the wiki and projects were on. | `dependabot.yml` added. Enabling code scanning and disabling the wiki and projects are recommended to the maintainer. | n/a | Partly open (repository settings) |
+| **SUP-08** | Dependabot and code scanning were off; the wiki and projects were on. | `dependabot.yml` added. Dependabot alerts and security updates and CodeQL default setup enabled; the wiki and projects disabled. | n/a | Fixed (repository settings) |
 | **SUP-10** | Commits are not signed. | n/a | n/a | Accepted |
 
 **Not vulnerabilities** (checked and found sound):

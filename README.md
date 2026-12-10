@@ -40,7 +40,7 @@ npx github:obeseabbas/claude-handoff
 **2. Immutable: a release's full commit SHA.** A tag or branch can be moved; a full commit SHA always names the same code. Each release page lists its SHA and the exact command. For 1.0.2:
 
 ```sh
-npx github:obeseabbas/claude-handoff#<full commit SHA from the v1.0.2 release page>
+npx github:obeseabbas/claude-handoff#6cb80e2289a97fa278bdb1c088a9bf93cfc9b219
 ```
 
 **3. Inspect before you install.** Download, read and check the source, then run the installer yourself. See [Inspecting before you install](#inspecting-before-you-install).

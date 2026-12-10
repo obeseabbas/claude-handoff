@@ -123,6 +123,14 @@ It occasionally redacts harmless text, such as a sentence beginning "Password: m
 - **Disabled hooks.** If hooks are not running (`disableAllHooks`, managed-hooks-only policy, `--bare` or `--safe-mode`, an untrusted folder), nothing is exported and `/handoff` reaches the model as an ordinary message carrying the skill's short note. See [What the hook does](#what-the-hook-does).
 - **Transcript format.** Claude Code's transcript format is internal and undocumented. A future Claude Code update may cause content to be missed until handoff is updated.
 
+## Repository settings
+
+- **On:** private vulnerability reporting, CodeQL code scanning (default setup), Dependabot alerts and security updates, Dependabot version updates for GitHub Actions, secret scanning with push protection, and immutable releases (from 1.0.2 on: a published release's tag and files can't be changed).
+- **Rulesets:** `main` can't be deleted or force-pushed. Release tags (`v*`) can't be deleted or moved once created. Ordinary pushes and merges to `main` are not restricted, so maintenance isn't blocked.
+- **Off:** the wiki and projects.
+- **Not available for this repository:** secret scanning for non-provider patterns and secret validity checks. GitHub didn't enable them for this repository; they need GitHub Advanced Security.
+- **Earlier releases:** 1.0.0 and 1.0.1 were published before immutable releases were turned on, so they are not immutable. Their tags are protected by the ruleset.
+
 ## Installing a version you have checked
 
 - **Same-named npm package.** `npx claude-handoff` and `npm i -g claude-handoff` install an unrelated npm package with the same name. Always use the `github:` form.
