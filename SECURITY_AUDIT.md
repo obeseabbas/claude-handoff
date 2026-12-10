@@ -1,0 +1,226 @@
+# Security audit: handoff 1.0.1 → 1.0.2
+
+**Type:** an AI-assisted security review. Claude Code agents ran the review; the maintainer directed it and approved the release. **This is not an independent third-party penetration test or a certification**, and it does not show that handoff is free of vulnerabilities. It records what was examined, what was found, what was fixed and what remains.
+
+**Scope:** release v1.0.1 (commit `6208b44`):
+- `src/handoff.js`, `src/clean.js`, `src/install.js`
+- the skill text the installer writes
+- the documentation, the CI workflow, the GitHub repository and the release configuration
+
+**Date:** December 2026.
+
+## Methodology
+
+1. **Five separate AI-agent reviews**, run in parallel. Each agent ran read-only on its own and couldn't see the others' results:
+
+   | Reviewer | Focus |
+   |---|---|
+   | 1 | Installer and system integration (`INS-`) |
+   | 2 | Exporter and untrusted input (`EXP-`) |
+   | 3 | Privacy and credential exposure (`PRV-`) |
+   | 4 | Supply chain and the GitHub repository (`SUP-`) |
+   | 5 | Claude Code integration and adversarial review (`CCI-`), checked against Claude Code's hook and skill documentation |
+
+2. **Reproduction.** Every finding rated Medium or above was reproduced before it was accepted, mostly in temporary folders with synthetic transcripts and dummy credentials. The rest were confirmed from the code or from Claude Code's documentation, and the register says so. Nobody tested against a real Claude configuration, real credentials or private project data.
+3. **Triage.** Duplicate findings from different reviewers were merged; the register shows every original ID. Severity reflects realistic preconditions, not the worst case.
+4. **Fixes.** Only the lead implemented fixes. The rules were: no new dependencies, no broad rewrites, the four commands and the zero-model-request design kept, and the install kept to one command.
+5. **Regression tests.** Most fixed findings have a deterministic check (the register names it; a few are covered only by review or documentation) in `tests/security-test.js` or the existing suites. The checks run in temporary folders and use only synthetic data.
+6. **Re-review.** The fixes were re-reviewed by fresh agents that had not written them, and the fixes for their findings were reviewed again (see [Re-review](#re-review)). The new tests were also run against the code before each round of fixes, to check that they fail there.
+
+## Threat model
+
+### Assets
+- The conversation, code and file contents held in transcripts.
+- Credentials that appear in transcripts or project files.
+- The user's Claude Code configuration: `settings.json`, hooks, skills and memory.
+- The integrity of the hook. It runs on every prompt, with the user's rights.
+
+### Trust boundaries and inputs
+
+| Input | Trusted? | Notes |
+|---|---|---|
+| The `prompt` that Claude Code passes to the hook | Partly | Typed by the user, but it can also come from scheduled tasks or other sessions. It is only matched against `/handoff`, never run or logged. |
+| Transcript content | **Untrusted** | It holds tool output, web pages, file contents and subagent messages, any of which can be written by an attacker. It is only parsed as JSON and printed as text. Paths found in it are never trusted. |
+| Project files (reports, README) | **Untrusted** | A cloned repository may be malicious. Only regular files inside the project are read, and no symbolic links are followed. |
+| `settings.json` | Trusted, but its format is validated | It belongs to the user. Unexpected shapes are refused. |
+| Environment (`CLAUDE_CONFIG_DIR`, `HANDOFF_OUT_DIR`, `PATH`) | Trusted | It is the user's own environment. The hook looks up no program through `PATH`; the installer reads `PATH` only to find a stable `node` path, without running anything. |
+| The upstream repository and releases | Trusted when pinned | See *Compromised upstream* below. |
+
+### Privileges
+- The installer and the hook need only the user's normal rights. Neither asks for administrator rights. Neither changes Claude Code's permissions, sandbox or trust settings, or adds any auto-approval.
+
+### Filesystem boundaries
+- **The installer writes only:**
+  - `settings.json` and its backup
+  - `hooks/handoff/` and `skills/handoff/`
+
+  All three are in the Claude config folder.
+- **An export writes:** one new file in its output folder.
+- **An export reads:**
+  - the session transcript and its subagent transcripts
+  - regular files inside the project that the session wrote successfully
+  - in clean mode inside a git project, the root documentation files
+
+### Threats considered
+- **A malicious repository or transcript.** It could try to make the exporter:
+  - read files outside the project, through paths, links, network shares or devices
+  - forge export structure
+  - exhaust CPU or memory
+  - get a planted program run
+- **A compromised upstream distribution.** Moved tags, a hijacked branch, a lookalike npm package, CI actions changed upstream.
+- **Accidental credential disclosure.** Secrets in tool output or files, and exports synced to the cloud or shared with another AI.
+- **Local attackers and concurrency.** Other users reading exports, races on the output file name, concurrent edits to `settings.json`.
+- **Prompt injection carried by exports.** Content written to manipulate the AI that later reads the export.
+- **Integration failure.** `/handoff` reaching the model when the hook fails.
+
+### Classification
+- **handoff vulnerability:** a flaw in handoff's code or docs that we can fix.
+- **Claude Code limitation:** behaviour of Claude Code that handoff can't change, such as hooks being disabled or the transcript format being internal.
+- **User awareness:** a risk that is inherent in exporting conversations, which the docs now explain, such as the limits of redaction, cloud sync and prompt injection.
+
+## Findings register
+
+**Severity:** Critical, High, Medium, Low or Info.
+
+**Status:**
+- **Fixed:** the code is changed and a regression test covers it.
+- **Mitigated:** the risk is reduced, and the remainder is documented.
+- **Accepted:** the risk is documented and not changed.
+- **Open:** it needs a repository setting that the maintainer must apply.
+
+Line numbers point to the v1.0.2 code that holds the fix.
+
+### High
+
+| ID (aliases) | Area | Finding | Preconditions / impact | Fix (v1.0.2) | Regression test | Status |
+|---|---|---|---|---|---|---|
+| **EXP-01** (INS-02, SUP-04) | `handoff.js` `desktopDir` (l. 840) | On Windows, the Desktop lookup ran `reg` by bare name. Windows searches the current folder for programs first. | A `reg.exe` in the project folder runs with the user's rights when `/handoff` is used. Claude Code 2.1.3xx sets an environment variable that turns that search off, which blocks the attack inside Claude Code. Running the documented CLI exporter directly in an untrusted checkout was exploitable. Affects 1.0.0 and 1.0.1. | Absolute `%SystemRoot%\System32\reg.exe` with the working folder set to the home folder. On Linux, `user-dirs.dirs` is parsed instead of running `xdg-user-dir`. | `EXP-01` static check; `EXP-01` planted-`reg.exe` test (Windows) | Fixed |
+| **PRV-01** | `handoff.js` `SECRET_PATTERNS` (l. 699), README | Redaction missed many common credential formats, and the README overstated what it covered. | Secrets in tool output were exported unredacted. | About 40 more patterns: provider tokens, webhooks, `Authorization`/`Cookie`, cloud keys, password flags, config-file formats and PEM/PGP variants. Docs corrected, with the limits listed. | `PRV-01/02` corpus: 136 synthetic formats, checked token by token, so a partial leak fails | Fixed (residual limits documented) |
+
+### Medium
+
+| ID (aliases) | Area | Finding | Fix | Test | Status |
+|---|---|---|---|---|---|
+| **INS-01** (CCI-02) | `install.js` `checkOwnership` (l. 242), uninstall | The installer overwrote an existing user `handoff` skill, and uninstall recursively deleted `skills/handoff` and `hooks/handoff`, including the user's own files. | Files are recognised as handoff's by a signature and a manifest of hashes. Foreign files make install refuse. Uninstall removes only handoff's own files and empty folders. | `INS-01` (×3) | Fixed |
+| **EXP-02** (PRV-03, CCI-07) | `handoff.js` `noteTouchedFiles`/`collectReports`/`readProjectFile` (l. 587–681) | Full exports appended the current contents of any `.md/.txt/.json/...` path named in an Edit/Write call, including failed or denied calls, files outside the project and Claude's memory folder. | Only successful writes count. Reading goes through a single gate: inside the project only, not in config or memory folders, no credential-like names, lstat/realpath checks. | `EXP-02` (×2), `PRV-03` | Fixed |
+| **EXP-03** | `handoff.js`, `clean.js` (path handling) | A transcript path such as `\\host\share\x.md` was passed to `existsSync`/`statSync`. On Windows that sends an SMB request, which can leak the user's NTLM hash, and `\\.\pipe\…` reaches local named pipes. | Network and device paths are recognised (`isNetworkPath`, l. 560) and only listed, never touched. The clean-mode delete parser skips them too. | `EXP-03`, which traps every fs call | Fixed |
+| **EXP-05** (INS-03, CCI-04b) | `readProjectFile`, `clean.js` docs | Symbolic links and linked folders were followed, so a cloned repo could link `NOTES.md` to a private file and have it embedded. | lstat rejects links; realpath must stay inside the project; the credential-name check runs on the real path. | `EXP-05` (links on POSIX, junction on Windows) | Fixed |
+| **PRV-05** (CCI-04a) | `clean.js` (l. 296) | Clean mode auto-embedded root files matching README/notes/todo/… from any working folder, including the home folder, Documents and `*.local.*` files. | Auto-include only in a git project root, never the home folder. `notes` removed from the list. `*.local.*` is never read. | `PRV-05`, `CCI-04` | Fixed |
+| **PRV-04** | `handoff.js` `sensitiveTarget` (l. 570), `renderUser` | Tool results from reading credential files (a Read of `.env`, `cat ~/.npmrc`, `printenv`) were exported verbatim, and redaction can't catch unlabelled values. | Results of the Read, Edit, Write and Grep tools on credentials-style files, of shell commands that name one, and of environment dumps are replaced with a note; Write/Edit content and diffs for such files are not shown. A deny-list: other ways remain pattern-redacted only (RR1-9). | `PRV-04`, `RR1-9/RD-3` | Mitigated |
+| **PRV-02** | `redact` | Secrets inside JSON-escaped strings (`\"password\":\"…\"`, `\n` in PEM) were missed. | The patterns accept escaped quotes and newlines. | `PRV-01/02` corpus | Fixed |
+| **PRV-06** (CCI-05, INS-10, EXP-10) | output folder | "Exports stay on your machine" is false when the Desktop is synced by OneDrive or iCloud. Exports were created with default permissions. | A warning when the output path looks cloud-synced, documented in the README and SECURITY. POSIX mode 0600 for files and 0700 for folders, including an existing default folder. Exclusive create. | `PRV-09` (POSIX) | Mitigated (user awareness) |
+| **EXP-07** (CCI-03) | section markers | Content in files or tool output could forge `---- USER PROMPT ----` markers, and the prompt-injection risk of exports wasn't disclosed. | A random per-export tag on every structural marker, explained in the export header. A prompt-injection section in the README and SECURITY. | `EXP-07` | Mitigated (user awareness) |
+| **PRV-07** | `isGenuinePrompt` (l. 360) | Output of a `!` shell command could be treated as a typed prompt, moving the task boundary and mislabelling content. | Bash input and output entries are excluded. | `PRV-07` | Fixed |
+| **CCI-01** | `install.js` hook entries (l. 79–83), skill text (l. 424) | If the hook couldn't start or timed out, `/handoff` reached the model with the whole conversation. The skill text then gave a wrong cause and fix. | Exec-form hooks, plus `onFailure: "block"` on the `UserPromptExpansion` entry, so `/handoff` is blocked if the hook fails. Neutral skill text. Verified end to end on Claude Code 2.1.340. | `CCI-01` (×2), end-to-end | Fixed. When hooks are *disabled* (by policy, `--bare` or `--safe-mode`), the skill text still reaches the model: a Claude Code limitation, documented. |
+| **SUP-01** | GitHub repository | `main` and the release tags are mutable: there are no rulesets, and releases are not immutable. Installs by tag or branch trust whoever controls the repository. | Docs recommend pinning to a commit SHA, and each release lists SHA-256 hashes. Tag/branch rulesets and immutable releases are recommended to the maintainer. Hashes are published from 1.0.2 on. | n/a | Open (repository settings) |
+
+### Low and Info
+
+| ID (aliases) | Finding | Fix | Test | Status |
+|---|---|---|---|---|
+| **EXP-04** (CCI-09, PRV-13) | Some regexes were quadratic. About 160 K crafted characters pushed the export past the 60 s hook timeout, and `/handoff` then reached the model (see CCI-01). | Bounded quantifiers and linear (indexOf) parsers. The first fix still left new slow patterns (RR1-2), and the second still left two (RR2-6). After the third round, the reviewers' scan of every pattern on 300 KB adversarial lines takes at most about 0.5 s per pattern, and the tests hold each shape to 1.5 s. This is measured, not proven: a shape no one tried may still be slow, and the hook's 60 s timeout then blocks the export (it fails closed). | `EXP-04`, `RR1-2` (×3) | Fixed |
+| **EXP-06** (CCI-08) | A private-key header in one tool result could erase everything up to a later footer. A quoted `<command-name>/handoff` hid messages, and prompts such as `/handoff:x` were dropped. | The PEM match is bounded; filters are anchored to the hook's own grammar. | `EXP-06` | Fixed |
+| **EXP-08** | One malformed record, a BOM, `null` metadata or an unreadable file aborted the export. | Robust parsing; unreadable files become notes. A transcript too large for memory still fails, but closed. | `EXP-08` (×2) | Fixed |
+| **EXP-09** | Concurrent exports in the same second could collide and fail. | Exclusive create with `_2`, `_3`… | `EXP-09` (12 in parallel) | Fixed |
+| **EXP-12** (PRV-14, CCI-21) | Export names could carry bidi or invisible characters and exceed byte limits. Unknown content-block types were dumped. Clean mode's size message was misleading. | `safeName` strips format characters and is byte-bounded; unknown blocks are summarised, not dumped; message reworded. | `EXP-12`, `PRV-14` | Fixed |
+| **INS-04** (CCI-10, SUP-09) | The hook command was a shell string, so paths containing shell characters could break it or be interpreted. Windows shell detection could disagree with Claude Code's. | Exec form (`command` plus `args`), with no shell. | `INS-04/CCI-10` | Fixed |
+| **INS-05** | A failure in the middle of an install left a half-installed state. | Order: scripts, then settings, then skill and manifest. A fresh install rolls back if writing the settings fails. Uninstall changes the settings before deleting the files. | `INS-05` | Fixed |
+| **INS-06** (CCI-14) | A symlinked `settings.json` was replaced by a plain file, and its POSIX mode was lost. | The real path is written and its mode kept. | `INS-06` (POSIX) | Fixed |
+| **INS-07** | Non-UTF-8 settings were re-encoded, and backups weren't byte-exact. | Strict UTF-8 decode; refusal otherwise; byte-exact backup copies. | `INS-07` | Fixed |
+| **INS-08** | Unknown arguments (such as `--uninstal`) performed an install. | Only `--uninstall` and `--help` are accepted; anything else exits with code 2. | `INS-08` | Fixed |
+| **INS-09** (EXP-11) | The exporter ignored `CLAUDE_CONFIG_DIR` when excluding Claude's own files. | Both locations are excluded. | `PRV-03` | Fixed |
+| **INS-11**, **INS-12** | Unexpected `settings.json` shapes, and a relative `CLAUDE_CONFIG_DIR`, were accepted. | Both are refused before any change. | `INS-11`, `INS-12` | Fixed |
+| **INS-13** | Concurrent changes to `settings.json` could be lost, and backups accumulate. | The file is re-read just before the atomic rename, and the install aborts if it changed. Backups are kept on purpose and documented. | `INS-05` | Mitigated |
+| **CCI-06** | A `/handoff` mentioned partway through a message can be invoked by Claude itself, which no hook sees. | The skill text no longer overrides the rest of the message and doesn't guess a cause. Documented. | `CCI-01` | Mitigated (Claude Code behaviour) |
+| **CCI-11** | On macOS and Linux the pinned node path pointed into a versioned folder, which breaks after a Node upgrade. | The installer prefers the `node` on `PATH` that resolves to the same binary. | not covered (reviewed only) | Fixed, not verified on real macOS or Linux |
+| **CCI-12** | No minimum Claude Code version was stated. | Documented as 2.1.299 or newer, based on Claude Code's changelog. | n/a | Mitigated |
+| **CCI-13** (INS-14) | `tests/run-test.sh` ran against the developer's real Claude config. | Uses a throwaway `CLAUDE_CONFIG_DIR` by default. | the script itself | Fixed |
+| **CCI-15** (SUP-03) | An unrelated npm package is named `claude-handoff`, so `npx claude-handoff` runs someone else's code. | A README and SECURITY warning; the `github:` form is always used. | n/a | Mitigated (user awareness) |
+| **CCI-16**, **CCI-17** | The usage message hid the typed text; the docs said hooks load only at session start. | Fixed. | `CCI-16` | Fixed |
+| **CCI-18** | Claude Code may write the transcript slightly after the last turn. | Not observed, because the hook runs at the next prompt. | n/a | Accepted |
+| **CCI-19** | The transcript format is internal to Claude Code. | Documented. | n/a | Accepted (Claude Code limitation) |
+| **CCI-20** | A global hook that reads every prompt is a sensitive position. | It reads the prompt only from standard input and never logs it. Install hashes are kept in the manifest. | `No network…` | Accepted |
+| **PRV-08** | Task-mode exports included the compaction summary of earlier work. | Replaced with a one-line marker. | e2e/clean | Fixed |
+| **PRV-09**, **PRV-10** | Exports had default permissions and showed the home folder path in full. | 0600; home shown as `~`. | `PRV-09`, `PRV-10` | Fixed |
+| **PRV-11**, **PRV-12** | False positives in redaction; tests accepted partial leaks. | Descriptive keys are kept; tests check every token. | `PRV-11`, `PRV-01/02` | Fixed (3 accepted false positives remain) |
+| **PRV-15** | The child process wasn't documented. | Documented. | n/a | Fixed |
+| **SUP-02** | Private vulnerability reporting was off, although SECURITY.md pointed to it. | Recommended to the maintainer. | n/a | Open (repository setting) |
+| **SUP-05** | CI actions weren't pinned. | Pinned to full commit SHAs with `persist-credentials: false`, a timeout and Dependabot. | CI | Fixed |
+| **SUP-06** | The CI badge was red from a cancelled job. | Rerun. | CI | Open (maintainer action) |
+| **SUP-07** | No published checksums. | From 1.0.2 on: SHA-256 of `src/*.js` on the release page, plus the install manifest. | n/a | Fixed at release |
+| **SUP-08** | Dependabot and code scanning were off; the wiki and projects were on. | `dependabot.yml` added. Enabling code scanning and disabling the wiki and projects are recommended to the maintainer. | n/a | Partly open (repository settings) |
+| **SUP-10** | Commits are not signed. | n/a | n/a | Accepted |
+
+**Not vulnerabilities** (checked and found sound):
+- Transcript content is never executed or evaluated.
+- There is no prototype pollution.
+- Export file names are confined to the output folder.
+- The hook uses only documented Claude Code mechanisms. It always exits 0: with no output for ordinary prompts, and with a JSON block decision for `/handoff`.
+- Nothing weakens Claude Code's permissions or security warnings.
+- The repository and its history contain no secrets or personal data.
+- CI has read-only permissions and no secrets.
+
+## Known limitations and accepted risks
+
+- **Redaction is pattern matching.** It misses unlabelled secrets, secrets split across lines, secrets on the line after their label, and secrets with look-alike characters. The synthetic corpus lists 17 such misses (`tests/fixtures/secrets.js`, `KNOWN_MISSES`). Personal information is not redacted at all.
+- **Full exports include tool output verbatim:** command output, fetched web pages and file contents. Read an export before sharing it.
+- **Prompt injection.** The per-export tag makes forged markers detectable, but it can't stop an AI from following instructions in quoted content.
+- **When hooks are not running**, `/handoff` reaches the model with the skill text. This is a Claude Code limitation.
+- **Cloud sync** of the Desktop is detected only by folder name.
+- **macOS and Linux** were tested in CI only, not with a real Claude Code session. Symbolic-link and file-mode checks run only there.
+
+## Tested platforms
+
+| Platform | How |
+|---|---|
+| Windows 11, Node 24, Claude Code 2.1.340 | End to end: all suites, plus real Claude Code sessions against a local mock API in an isolated config folder. Zero model requests for all four commands. Fail-closed behaviour checked with deliberately broken hooks. |
+| Windows, macOS, Linux; Node 20 and 22 | GitHub Actions: all automated suites, including the symbolic-link, permission and file-mode checks on POSIX |
+
+## Re-review
+
+Two fresh agents that had not written the fixes reviewed them:
+- one attacked the code changes
+- one checked the docs, tests and release hygiene
+
+Both returned CONDITIONAL GO. All their findings are listed below with how each was resolved. The rows above already include the corrected wording.
+
+| ID | Severity | Finding | Resolution | Test | Status |
+|---|---|---|---|---|---|
+| **RR1-1** | Medium | The new password pattern skipped quoted values containing a backslash, so some passwords that 1.0.1 redacted were exported (a regression). | Escaped pairs allowed inside quoted values (still linear). | `RR1-1` | Fixed |
+| **RR1-2** (RD-1) | Medium | Several of the new redaction patterns were quadratic or cubic. A crafted 40 KB line made `/handoff` exceed the hook timeout. Two parsers were also quadratic on unclosed tags. | Every scan bounded. Line prefixes rewritten. indexOf parsers. | `RR1-2` (×3) | Fixed |
+| **RR1-3** | Medium | Values from the transcript (file paths, agent descriptions, agent ids, timestamps) could contain line breaks, so a forged marker line could end with the real tag. Redaction could also strip the tag from a marker. Agent-message tags in the user's own shell output were parsed as reports. | One sanitiser for every value on a marker line. Markers protected from redaction. Agent messages parsed only from harness-delivered entries. | `RR1-3` | Fixed |
+| **RR1-4** | Low | Clean mode cut an agent report short where the report itself mentioned the agent-message tag. | A report ends at its own closing tag. A quoted closing tag still cut it short; see RR2-13. | `RR1-4` | Fixed in RR2-13 |
+| **RR1-5** | Low | Gaps in the file gate: a config folder reached through a link, credentials-file paths (such as `.docker/config.json`) not checked on report files, hard links, NTFS data streams, and the check-then-read race. | Real config paths compared. The credentials-file rule applied to the given and the real path. Hard links and data streams refused. The read goes through one handle, checked with fstat. The race was not fully closed by this; see RR2-10. | `RR1-5`, `RD-10b` | Fixed in RR2-10 |
+| **RR1-6** | Low | Clean mode silently dropped report names containing "key" or "wallet" and the user's `!` shell commands. | Narrower name rule. Left-out report files listed with the reason. `!` commands shown again, without being taken as the start of a task. | `RR1-6` | Fixed |
+| **RR1-7** | Low | New false positives: prose after a lone private-key header, `NAME = "x"`, `$PWD`, method calls. | Patterns narrowed. | `RR1-7` | Fixed |
+| **RR1-8** | Low | macOS and Linux automount paths (`/net/host`) were treated as local, and delete targets outside the project were looked up on disk. A directory link inside a project that points to a network share is still followed by the operating system. | Automount prefixes treated as network paths. Out-of-project delete targets are not looked up. | `RR1-8` | Fixed (the link-to-share case needs a crafted repository plus link privileges on Windows; accepted) |
+| **RR1-9** (RD-3) | Info / Medium (docs) | Hiding credential-file results is a deny-list, and the docs overstated it. | Coverage widened: Grep, any shell command naming such a file, `printenv NAME`, more file names. The docs now call it best effort. | `RR1-9/RD-3` | Mitigated |
+| **RR1-10** | Low | Installer: hook matching by substring could remove a user's own hook. A stale temp file blocked reinstall. An edited handoff file was overwritten. Uninstall removed pre-existing empty folders and groups. | Exact matching. Stale temps cleaned. Manifest hashes protect edited files. Only handoff's own folders and emptied groups are removed. | `RR1-10` | Fixed |
+| **RD-2, RD-4 to RD-9, RD-11, RD-13** | Low / Info | Documentation statements that were inaccurate or overstated. Among them: the output format "unchanged", home paths, uninstall listing, the manifest's purpose, the `reg.exe` frequency, release hashes, symlinked-settings backups. | Corrected in README, SECURITY.md, CHANGELOG and this file. The example export was updated to the 1.0.2 format. | n/a | Fixed |
+| **RD-10** | Low | Some tests could not fail: four corpus entries, the planted-`reg.exe` check, and no tests for INS-09, INS-13, PRV-08 or `/handoff:x`. | Tests added or tightened. Each new test was run against the code before the fix and fails there. | `RD-10*` | Fixed |
+| **RD-12** | Info | CI is sound. Node 20 has reached end of life. | No change. | n/a | Accepted |
+
+After these fixes, the changed code went through a second, focused re-review; see below.
+
+### Second re-review
+
+A third fresh agent, which had written none of the fixes, attacked the code after the first re-review's fixes. It ran 19 evidence scripts, using synthetic data in temporary folders and no network. Its verdict was **CONDITIONAL GO**: do not release until RR2-1 to RR2-6 are fixed and three overstated claims are corrected. All findings were fixed or are listed as accepted below. Every new `RR2-*` test was run against the code before this round and fails there (10 of 10). The reviewer's evidence scripts were rerun against the fixed code. All pass, except for the four accepted misses in RR2-7.
+
+| ID | Severity | Finding | Resolution | Test | Status |
+|---|---|---|---|---|---|
+| **RR2-1** | Medium | A content block ending in `-----BEGIN PGP PRIVATE KEY BLOCK-----` made redaction swallow the following blank lines. The attacker's last line was then glued onto the next real marker, which kept its tag. This defeated the RR1-3 protection. | Redaction now runs on each piece of content between marker lines separately, never across a marker. The PGP pattern's empty alternative was removed. | `RR2-1/2` | Fixed |
+| **RR2-2** | Medium | An unclosed `key="…password…" value="` in content redacted everything up to the next quote anywhere later in the export. That included marker lines and later tool calls, so a malicious command could vanish from the export. | Per-section redaction (as RR2-1). The attribute patterns no longer cross line breaks and are bounded. | `RR2-1/2` | Fixed |
+| **RR2-3** | Medium | Clean mode parsed tags inside a subagent's result as structure. A nested `<task-notification>` could turn a failed agent into "completed" with a fake result. A report that merely mentioned the tag lost its fields, which was a regression from the first re-review. A quoted `<agent-message>` created a fake tagged report line. Reachability depends on Claude Code relaying the tags unescaped; it sometimes escapes them. | Envelope-only parsing. A notification or agent message must start the entry. Fields are read only from the header before `<result>`, and the result (to the last `</result>`) is opaque text. | `RR2-3/13`, `RR2-3` | Fixed |
+| **RR2-4** | Medium | Regression from 1.0.1: private keys inside quoted strings, JSON arrays, `echo` commands or comment-prefixed lines had only their header redacted, and the body was exported. | After any private-key header, every base64 run of 16+ characters on the following lines is redacted, up to the END line or two lines without one (linear). | `RR2-4/5/7` | Fixed |
+| **RR2-5** | Low–Medium | Regression from the first re-review: the `$PWD` fix stopped `$password = '…'` (PHP, Perl, PowerShell) from being redacted. | Only `$PWD` and `$OLDPWD` are excluded. | `RR2-4/5/7` | Fixed |
+| **RR2-6** | Low | The jdbc and XML-attribute patterns were still quadratic (about 3.8 s on 300 KB). A crafted 1 MB README pushed `/handoff clean` past the hook timeout. It failed closed. The RR1-2 claim "well under 1.5 s" was therefore false. | Both bounded; both shapes added to the timing tests. The same README now exports in 0.25 s. The EXP-04 wording was corrected. | `RR2-6` | Fixed |
+| **RR2-7** | Low | More regressions from 1.0.1: URL passwords containing `#` or `?`, hosts followed by `\|`, `}` or `*`, JWTs with a segment longer than 4096 characters, key names longer than 40 characters, Vault `secret_id`, a value on the next line, a quoted value ending in a backslash, `x-sk-…`. | Fixed: URL passwords and hosts, uncapped JWTs (still linear), longer key names, `secret_id`/`role_id`. **Accepted and documented** in SECURITY.md: a value on the next line (1.0.1 caught it by scanning across line breaks, which is how RR2-2 erased content), a quoted value ending in a backslash, and `x-sk-`. | `RR2-4/5/7` | Fixed / Accepted |
+| **RR2-8** | Low | The credential-command check was too broad: any PowerShell `$env:` command, `echo $PWD`, `grep process.env` and similar had their output hidden in full exports. | `$env:`/`$NAME` only with credential-like names. Only path-like words are checked against credential file names, and code words such as `process.env` are excluded. The note now reads "it may show environment variables". | `RR2-8/9/12` | Fixed (`jq .env`-style commands are still hidden; fails safe) |
+| **RR2-9** | Low | The narrowed name rule let `prod-keys.json`, `aws-keys.csv` and similar be read as reports. | Plural `keys` as a word is sensitive; `rootkey` added. Singular names such as `key-decisions.md` stay readable. | `RR2-8/9/12` | Fixed |
+| **RR2-10** | Low | The RR1-5 check-then-read race was still open: a parent folder swapped for a link between the checks and the open could make the export read a file outside the project. | After opening, the path is resolved again; it must still be inside the project and be the same file (device and inode) as the open handle. | `RR2-10` (static); the reviewer's race script now reads neither file | Fixed |
+| **RR2-11** | Low | A failed upgrade left new scripts with old manifest hashes, so every other version refused to install, and uninstall left `handoff.js` behind. | Before replacing scripts, the manifest records both the old and the new hashes. | `RR2-11/14` | Fixed |
+| **RR2-12** | Low | False positives: `MAX_TOKENS = 4096`, `PRIMARY_KEY = id`, `CACHE_KEY = make_cache_key(…)`, `PRIVATE_KEY_PATH=…`, `docker run -u 1000:1000`, `<max_tokens>4096</max_tokens>`. | Descriptive names and function calls skipped in `NAME=value` lines. `-u user:pass` only with curl, wget or httpie. Descriptive XML tags skipped. | `RR2-8/9/12` | Fixed (a few remain, such as `mnemonic: LDA`; accepted, they fail safe) |
+| **RR2-13** | Low | An agent report that quoted the closing `</agent-message>` tag was cut there. | The message runs to the last closing tag (envelope parsing, as RR2-3). | `RR2-3/13` | Fixed |
+| **RR2-14** | Info | (a) Header values could add a second "Markers:" line. (b) `--password` at the end of a block reached into the next line. (c) Some invisible characters were not escaped. (d) Uninstall with nothing installed removed an empty `"hooks": {}`. (e) A user file named `settings.json.handoff-tmp-…` could be deleted. (f) A race in stale-temp cleanup could crash. (g) A deeply nested Agent field crashed clean mode. (h) The clean header and README said all terminal output is left out, though the user's own `!` output is kept. (i) A slow command-check regex on 100 K newlines. | All fixed: header values sanitised; flag pattern limited to one line; more characters escaped; only emptied structures removed; exact temp names; null-safe; string-only fields; wording corrected; regex limited to one line. | `RR2-14a`, `RR2-14g`, `RR2-11/14` | Fixed |
+
+After these fixes, `npm test` passes on Windows 11 (all suites, with 3 POSIX-only checks skipped), and the isolated end-to-end run with real Claude Code makes zero model requests for all four commands. No fourth review was run. The changes in this round are local and each one is covered by a test that failed before it. Even so, a further independent review could find more, as each earlier round did.

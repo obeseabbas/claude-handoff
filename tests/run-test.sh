@@ -6,14 +6,26 @@
 # 2. Runs `/handoff`, `/handoff all`, `/handoff clean` and `/handoff clean all` through the
 #    real installed hook and counts the model requests the mock receives (must be 0).
 # 3. Checks the exported files, then runs the redaction and five-subagent fixture tests.
-# Exports go to <workdir>/handoffs (HANDOFF_OUT_DIR), not the Desktop.
+# Exports go to <workdir>/handoffs (HANDOFF_OUT_DIR), not the Desktop. Claude Code uses a
+# throwaway CLAUDE_CONFIG_DIR with this working tree installed (HANDOFF_USE_REAL_CONFIG=1 to
+# test the copy installed in your real config instead).
 # Usage: tests/run-test.sh [workdir]
 set -u
 HERE="$(cd "$(dirname "$0")" && (pwd -W 2>/dev/null || pwd))"
 W="${1:-$(mktemp -d)}"
+mkdir -p "$W"; W="$(cd "$W" && (pwd -W 2>/dev/null || pwd))"   # native path: Node gets it unconverted below
 P="$W/testproj"; OUT="$W/handoffs"; LOG="$W/mock.log"; PORT=8765
 rm -rf "${P:?}" "$LOG" "${OUT:?}"; mkdir -p "$P" "$OUT"
 export HANDOFF_OUT_DIR="$OUT"
+# Isolation: unless HANDOFF_USE_REAL_CONFIG=1, Claude Code runs against a throwaway config
+# folder with this working tree's hook installed, never your real ~/.claude (its hooks,
+# plugins, settings env or credentials).
+if [ "${HANDOFF_USE_REAL_CONFIG:-0}" != 1 ]; then
+  export CLAUDE_CONFIG_DIR="$W/claude-config"
+  rm -rf "${CLAUDE_CONFIG_DIR:?}"; mkdir -p "$CLAUDE_CONFIG_DIR"
+  node "$HERE/../src/install.js" > "$W/install.out" || { echo "FAIL  install into $CLAUDE_CONFIG_DIR"; exit 1; }
+  echo "Using isolated CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR"
+fi
 export MSYS_NO_PATHCONV=1 MOCK_CWD="$P"   # stop Git Bash rewriting "/handoff" into a Windows path
 node "$HERE/mock-api.js" $PORT "$LOG" > "$W/mock.out" 2>&1 & MOCK=$!
 trap 'kill $MOCK 2>/dev/null' EXIT

@@ -15,10 +15,14 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const crypto = require("crypto");
 const { execFileSync } = require("child_process");
 
-const HANDOFF_RE = /^\s*\/handoff(?:\s+(\S[\s\S]*?))?\s*$/i;
-const HANDOFF_ANYWHERE_RE = /(^\s*\/handoff\b)|(<command-name>\s*\/?handoff\s*<\/command-name>)/i;
+// Matched against the trimmed prompt; linear time on any input.
+const HANDOFF_RE = /^\/handoff(?:\s+([\s\S]*))?$/i;
+// An earlier /handoff command as recorded in a transcript: the whole message is the command
+// (typed text, or Claude Code's <command-message>/<command-name> record), never a mention.
+const HANDOFF_COMMAND_RE = /^\s*(?:\/handoff(?:\s|$)|(?:<command-message>[^<]{0,200}<\/command-message>\s*)?<command-name>\s*\/?handoff\s*<\/command-name>)/i;
 
 // ---------------------------------------------------------------------------------------
 // Entry point
@@ -50,8 +54,10 @@ function main() {
   handoffDetected = true;
 
   if (mode === "usage") {
+    // No suppressOriginalPrompt here: the typed text is shown back, so nothing is lost.
     return block(
-      "Usage: /handoff (latest task) | /handoff all (entire session) | /handoff clean (latest task, compact) | /handoff clean all (entire session, compact)"
+      "Usage: /handoff (latest task) | /handoff all (entire session) | /handoff clean (latest task, compact) | /handoff clean all (entire session, compact)",
+      { keepPrompt: true }
     );
   }
 
@@ -70,11 +76,12 @@ function main() {
 }
 
 function resultMessage(r) {
-  if (!r.clean) return `${r.file}\n${formatSize(r.bytes)}`;
+  const sync = r.synced ? "\nNote: this folder looks cloud-synced, so the export may be uploaded. Set HANDOFF_OUT_DIR to keep exports local." : "";
+  if (!r.clean) return `${r.file}\n${formatSize(r.bytes)}${sync}`;
   const head = `${r.file}\nClean export: ${formatSize(r.bytes)}\nOriginal export: ${formatSize(r.fullBytes)}\n`;
-  if (r.fullBytes && r.bytes <= r.fullBytes) return head + `Reduction: ${(100 * (1 - r.bytes / r.fullBytes)).toFixed(1)}%`;
+  if (r.fullBytes && r.bytes <= r.fullBytes) return head + `Reduction: ${(100 * (1 - r.bytes / r.fullBytes)).toFixed(1)}%${sync}`;
   const more = r.fullBytes ? (100 * (r.bytes / r.fullBytes - 1)).toFixed(1) : "100.0";
-  return head + `Reduction: none (clean is ${more}% larger: it adds the current project status/documentation files)`;
+  return head + `Reduction: none (clean is ${more}% larger: its section headers and any project status/documentation files it adds outweigh what it leaves out)${sync}`;
 }
 
 // Returns null (not /handoff), "usage" (bad arguments) or { all, clean }.
@@ -95,16 +102,16 @@ function detectMode(input) {
     if (String(input.command_name || "").replace(/^\//, "").toLowerCase() !== "handoff") return null;
     return parseArgs(input.command_args);
   }
-  const prompt = typeof input.prompt === "string" ? input.prompt : "";
+  const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
   const m = HANDOFF_RE.exec(prompt);
   if (!m) return null;
   return parseArgs(m[1]);
 }
 
-function block(reason) {
+function block(reason, opts = {}) {
   const out = { decision: "block", reason };
   // suppressOriginalPrompt belongs to UserPromptSubmit; UserPromptExpansion takes the plain block.
-  if (hookEvent !== "UserPromptExpansion") out.hookSpecificOutput = { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true };
+  if (hookEvent !== "UserPromptExpansion" && !opts.keepPrompt) out.hookSpecificOutput = { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true };
   process.stdout.write(JSON.stringify(out));
 }
 
@@ -156,7 +163,10 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir }) {
   const startTs = firstTimestamp(slice);
   const endTs = lastTimestamp(slice);
 
-  const ctx = { subagents, renderedAgents: new Set(), touchedFiles: new Map(), depth: 0 };
+  // Structural marker lines carry a random per-export tag, so text copied from files or tool
+  // output cannot pass itself off as a section of the handoff (see the header note).
+  TAG = ` #${crypto.randomBytes(4).toString("hex")}`;
+  const ctx = { subagents, renderedAgents: new Set(), touchedFiles: new Map(), depth: 0, pendingTouches: new Map(), toolUses: new Map(), cwd, all };
   const body = [];
   renderEntries(slice, ctx, body);
 
@@ -169,50 +179,113 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir }) {
   for (const a of orphans) renderSubagent(a, ctx, body);
 
   // Text-based reports written or edited in this range: their current contents.
-  const reports = collectReports(ctx.touchedFiles);
+  const reports = collectReports(ctx.touchedFiles, cwd);
 
   const project = projectName(cwd, entries);
   const header = [
     "CLAUDE CODE HANDOFF",
     `Mode:        ${all ? "entire session (/handoff all)" : "latest task (/handoff)"}`,
-    `Project:     ${project}`,
-    `Directory:   ${cwd}`,
-    `Session:     ${sessionId}`,
-    `Range:       ${startTs || "?"}  ->  ${endTs || "?"}`,
+    `Project:     ${oneLine(project)}`,
+    `Directory:   ${oneLine(cwd)}`,
+    `Session:     ${oneLine(sessionId)}`,
+    `Range:       ${oneLine(startTs || "?")}  ->  ${oneLine(endTs || "?")}`,
     `Exported:    ${new Date().toISOString()}`,
-    `Transcript:  ${transcriptPath}`,
+    `Transcript:  ${oneLine(transcriptPath)}`,
     "Notes:       Private reasoning blocks are excluded. Values that look like credentials or",
-    "             secrets are replaced with [REDACTED]. Everything else is verbatim, in order.",
+    "             secrets are replaced with [REDACTED] (pattern-based: not every secret can be",
+    "             recognised). Everything else is verbatim, in order.",
+    markerNote(),
     "",
   ];
 
   let text = header.join("\n") + "\n" + body.join("\n");
   if (reports.length) {
-    text += "\n\n" + bar("=") + "\nREPORT FILES WRITTEN OR EDITED IN THIS RANGE (current contents)\n" + bar("=") + "\n";
+    text += "\n\n" + bar("=") + `\nREPORT FILES WRITTEN OR EDITED IN THIS RANGE (current contents)${TAG}\n` + bar("=") + "\n";
     for (const r of reports) {
-      text += `\n${bar("-")}\nFILE: ${r.path}\n${bar("-")}\n${r.note ? r.note + "\n" : r.content.replace(/\s*$/, "") + "\n"}`;
+      text += `\n${bar("-")}\nFILE: ${oneLine(r.path)}${TAG}\n${bar("-")}\n${r.note ? r.note + "\n" : r.content.replace(/\s*$/, "") + "\n"}`;
     }
   }
-  text += "\n" + bar("=") + "\nEND OF HANDOFF\n";
-  text = redact(text);
+  text += "\n" + bar("=") + `\nEND OF HANDOFF${TAG}\n`;
+  text = redactExport(text);
 
   // Clean mode: the full export above is built in memory only, for the size comparison.
   let fullBytes = null;
   if (clean) {
     fullBytes = Buffer.byteLength(text, "utf8");
-    text = redact(
+    text = redactExport(
       require("./clean").buildClean({
         entries, slice, subagents, all, cwd, project, sessionId, transcriptPath, startTs, endTs,
-        helpers: { readJsonl, textOf, renderBlocks, isGenuinePrompt, isHandoffText, bar, formatSize, REPORT_EXT, SECRET_NAME },
+        helpers: { readJsonl, textOf, renderBlocks, isGenuinePrompt, isHandoffText, bar, formatSize, readProjectFile, isNetworkPath, markerNote, oneLine, tag: TAG },
       })
     );
   }
 
   const dir = outDir || process.env.HANDOFF_OUT_DIR || path.join(desktopDir(), "Claude Handoffs");
-  fs.mkdirSync(dir, { recursive: true });
-  const file = uniqueFile(dir, `${safeName(project)}_${stamp(new Date())}${all ? "_all" : ""}${clean ? "_clean" : ""}`);
-  fs.writeFileSync(file, text, { encoding: "utf8", flag: "wx" });
-  return { file, bytes: fs.statSync(file).size, clean: !!clean, fullBytes };
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // An existing default export folder created by an earlier version is made private too.
+  if (!outDir && !process.env.HANDOFF_OUT_DIR && process.platform !== "win32") {
+    try { const st = fs.statSync(dir); if (st.uid === process.getuid() && st.mode & 0o077) fs.chmodSync(dir, 0o700); } catch {}
+  }
+  const file = writeUnique(dir, `${safeName(project)}_${stamp(new Date())}${all ? "_all" : ""}${clean ? "_clean" : ""}`, text);
+  return { file, bytes: fs.statSync(file).size, clean: !!clean, fullBytes, synced: looksCloudSynced(file) };
+}
+
+let TAG = "";
+
+// Values placed on a marker line (labels, paths, agent ids, timestamps, descriptions) come
+// from the transcript. Line breaks and invisible/bidi controls are made visible, so such a
+// value can never start a new line that ends with the real tag.
+function oneLine(s) {
+  return String(s)
+    .replace(/\r\n|[\r\n\u2028\u2029]/g, "\u23CE")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"))
+    .replace(/\t/g, " ");
+}
+
+// Redaction never runs across a marker line: the export is split into marker lines (those
+// ending with the tag; content cannot contain it, it is random per export) and the content
+// between them, and each piece is redacted on its own. A pattern in content can therefore
+// neither reach into nor swallow a marker, and a marker line keeps its tag.
+function redactExport(text) {
+  if (!TAG) return homeToTilde(redact(text));
+  const out = [];
+  let seg = [];
+  const flush = () => {
+    if (seg.length) out.push(redact(seg.join("\n")));
+    seg = [];
+  };
+  for (const line of text.split("\n")) {
+    if (line.endsWith(TAG)) {
+      flush();
+      out.push(redact(line.slice(0, -TAG.length)).replace(/[\r\n]+/g, " ") + TAG);
+    } else seg.push(line);
+  }
+  flush();
+  return homeToTilde(out.join("\n"));
+}
+
+function markerNote() {
+  return `Markers:     Every section marker line written by handoff ends with "${TAG.trim()}". Lines without it\n` +
+    "             are quoted content (files, tool output, messages), even if they look like markers.";
+}
+
+// Exports show the home folder as "~" rather than the account's full path.
+function homeToTilde(text) {
+  const home = os.homedir();
+  if (!home || home.length < 3) return text;
+  const forms = [home, home.replace(/\\/g, "/"), home.replace(/\\/g, "\\\\")];
+  // Git Bash form of a Windows home folder: C:\Users\x -> /c/Users/x
+  const drive = /^([A-Za-z]):[\\/](.*)$/.exec(home);
+  if (drive) forms.push("/" + drive[1].toLowerCase() + "/" + drive[2].replace(/\\/g, "/"));
+  for (const h of new Set(forms)) {
+    const esc = h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    text = text.replace(new RegExp(esc + "(?![A-Za-z0-9_.\\-])", process.platform === "win32" ? "gi" : "g"), "~");
+  }
+  return text;
+}
+
+function looksCloudSynced(p) {
+  return /[\\/](OneDrive[^\\/]*|iCloud Drive|Mobile Documents|Dropbox|Google Drive|My Drive|Box)[\\/]/i.test(p);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -221,13 +294,15 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir }) {
 
 function readJsonl(file) {
   const out = [];
-  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+  for (const line of fs.readFileSync(file, "utf8").replace(/^﻿/, "").split(/\r?\n/)) {
     if (!line.trim()) continue;
+    let v;
     try {
-      out.push(JSON.parse(line));
+      v = JSON.parse(line);
     } catch {
-      /* partial last line while being written: skip */
+      continue; // partial last line while being written, or not JSON: skip
     }
+    if (v && typeof v === "object" && !Array.isArray(v)) out.push(v); // records are objects
   }
   return out;
 }
@@ -248,7 +323,8 @@ function loadSubagents(transcriptPath) {
   for (const file of files) {
     let meta = {};
     try {
-      meta = JSON.parse(fs.readFileSync(file.replace(/\.jsonl$/, ".meta.json"), "utf8"));
+      const m = JSON.parse(fs.readFileSync(file.replace(/\.jsonl$/, ".meta.json"), "utf8"));
+      if (m && typeof m === "object" && !Array.isArray(m)) meta = m;
     } catch {}
     let startTs = null;
     try {
@@ -259,7 +335,7 @@ function loadSubagents(transcriptPath) {
       const m = /"timestamp":"([^"]+)"/.exec(buf.toString("utf8", 0, n));
       if (m) startTs = m[1];
     } catch {}
-    const key = meta.toolUseId || `__orphan__${file}`;
+    const key = typeof meta.toolUseId === "string" && meta.toolUseId ? meta.toolUseId : `__orphan__${file}`;
     if (!map.has(key)) map.set(key, []);
     map.get(key).push({ file, meta, startTs, id: path.basename(file, ".jsonl").replace(/^agent-/, "") });
   }
@@ -276,7 +352,7 @@ function textOf(content) {
 }
 
 function isHandoffText(t) {
-  return HANDOFF_ANYWHERE_RE.test(t || "");
+  return HANDOFF_COMMAND_RE.test(t || "");
 }
 
 // A prompt the human typed: the boundary of a task. Not tool results, not harness
@@ -287,6 +363,7 @@ function isGenuinePrompt(e) {
   if (Array.isArray(c) && c.some((b) => b && b.type === "tool_result")) return false;
   const t = textOf(c);
   if (isHandoffText(t)) return false;
+  if (/^\s*<(bash-input|bash-stdout|bash-stderr|local-command-)/.test(t)) return false; // user shell / local command output
   if (e.origin && e.origin.kind) return e.origin.kind === "human";
   const s = t.trimStart();
   if (!s && !(Array.isArray(c) && c.length)) return false;
@@ -313,7 +390,7 @@ function bar(ch) {
 
 function head(body, ctx, label, ts) {
   const pad = ctx.depth ? `[subagent L${ctx.depth}] ` : "";
-  body.push("", `${"-".repeat(4)} ${pad}${label}${ts ? `  [${ts}]` : ""} ${"-".repeat(4)}`);
+  body.push("", oneLine(`${"-".repeat(4)} ${pad}${label}${ts ? `  [${ts}]` : ""} ${"-".repeat(4)}`) + TAG);
 }
 
 function renderEntries(list, ctx, body) {
@@ -331,7 +408,7 @@ function renderEntry(e, ctx, body) {
   if (e.type === "assistant") return renderAssistant(e, ctx, body);
   if (e.type === "system") {
     const c = typeof e.content === "string" ? e.content : "";
-    if (!c.trim() || isHandoffText(c) || /handoff/i.test(c) && /UserPromptSubmit|hook/i.test(c)) return;
+    if (!c.trim() || isHandoffText(c) || /handoff/i.test(c) && /UserPromptSubmit|blocked by hook/i.test(c)) return;
     head(body, ctx, `SYSTEM${e.subtype ? " (" + e.subtype + ")" : ""}`, e.timestamp);
     body.push(c);
     return;
@@ -366,15 +443,23 @@ function renderUser(e, ctx, body) {
   if (Array.isArray(c) && c.some((b) => b && b.type === "tool_result")) {
     for (const b of c) {
       if (b.type !== "tool_result") continue;
+      if (!b.is_error) for (const p of ctx.pendingTouches.get(b.tool_use_id) || []) ctx.touchedFiles.set(p, true);
       head(body, ctx, `TOOL RESULT${b.is_error ? " (error)" : ""}  id=${b.tool_use_id}`, e.timestamp);
-      body.push(renderBlocks(b.content));
+      const tu = ctx.toolUses.get(b.tool_use_id), sens = tu && sensitiveTarget(tu);
+      body.push(sens ? `[contents not included: ${/^environment/.test(sens) ? "it may show environment variables" : sens + " looks like a credentials file"}]` : renderBlocks(b.content));
     }
-    renderFileChange(e.toolUseResult, ctx, body);
+    if (!(e.toolUseResult && SENSITIVE_FILE.test(String(e.toolUseResult.filePath || "")))) renderFileChange(e.toolUseResult, ctx, body);
     return;
   }
   const t = typeof c === "string" ? c : renderBlocks(c);
   if (isHandoffText(t)) return;
   if (!t.trim()) return;
+  // A compaction summary recaps earlier tasks; only whole-session exports include it.
+  if (e.isCompactSummary && !ctx.all) {
+    head(body, ctx, "CONTEXT COMPACTION", e.timestamp);
+    body.push("[context was compacted here; the summary of earlier work is in /handoff all]");
+    return;
+  }
   let label;
   if (e.isCompactSummary) label = "CONTEXT COMPACTION SUMMARY";
   else if (ctx.depth) label = "SUBAGENT PROMPT / INPUT";
@@ -397,7 +482,9 @@ function renderAssistant(e, ctx, body) {
       body.push(b.text);
     } else if (b.type === "tool_use" || b.type === "server_tool_use") {
       head(body, ctx, `TOOL CALL: ${b.name}  id=${b.id}`, e.timestamp);
-      body.push(renderInput(b.input));
+      ctx.toolUses.set(b.id, b);
+      const sw = /^(Write|Edit|MultiEdit)$/.test(b.name) && b.input && SENSITIVE_FILE.test(String(b.input.file_path || ""));
+      body.push(sw ? `file_path: ${b.input.file_path}\n[content not included: credentials file]` : renderInput(b.input));
       noteTouchedFiles(b, ctx);
       const agents = ctx.subagents.get(b.id);
       if (agents) for (const a of agents) renderSubagent(a, ctx, body);
@@ -405,8 +492,9 @@ function renderAssistant(e, ctx, body) {
       head(body, ctx, `TOOL RESULT (${b.type})  id=${b.tool_use_id || ""}`, e.timestamp);
       body.push(renderBlocks(b.content));
     } else {
-      head(body, ctx, `ASSISTANT BLOCK (${b.type})`, e.timestamp);
-      body.push(JSON.stringify(b, null, 2));
+      // Unknown block types are not dumped: a future reasoning-like type must not leak.
+      head(body, ctx, `ASSISTANT BLOCK (${String(b.type).slice(0, 60)})`, e.timestamp);
+      body.push("[block of an unrecognised type — not included]");
     }
   }
 }
@@ -416,10 +504,10 @@ function renderSubagent(a, ctx, body) {
   ctx.renderedAgents.add(a.file);
   const m = a.meta || {};
   const title = [m.agentType, m.description].filter(Boolean).join(" — ");
-  body.push("", bar("~"), `SUBAGENT TRANSCRIPT  agent=${a.id}${title ? "  (" + title + ")" : ""}${m.toolUseId ? "  launched by id=" + m.toolUseId : ""}`, bar("~"));
+  body.push("", bar("~"), oneLine(`SUBAGENT TRANSCRIPT  agent=${a.id}${title ? "  (" + title + ")" : ""}${m.toolUseId ? "  launched by id=" + m.toolUseId : ""}`) + TAG, bar("~"));
   const inner = { ...ctx, depth: ctx.depth + 1 };
   renderEntries(readJsonl(a.file), inner, body);
-  body.push("", bar("~"), `END SUBAGENT TRANSCRIPT  agent=${a.id}`, bar("~"));
+  body.push("", bar("~"), oneLine(`END SUBAGENT TRANSCRIPT  agent=${a.id}`) + TAG, bar("~"));
 }
 
 function renderBlocks(content) {
@@ -470,46 +558,126 @@ function renderFileChange(r, ctx, body) {
 // ---------------------------------------------------------------------------------------
 
 const REPORT_EXT = new Set([".md", ".markdown", ".txt", ".log", ".csv", ".tsv", ".rst", ".adoc", ".html", ".htm", ".json", ".yaml", ".yml", ".xml"]);
-const SECRET_NAME = /(^\.env)|credential|secret|password|token|\.pem$|\.key$|id_rsa|\.p12$|\.pfx$/i;
+const SECRET_NAME = /(^\.env)|credential|secret|passw(?:or)?d|pwd|token|(?:^|[^a-z])(?:api|private|secret|access|signing|ssh|gpg|pgp|master|service|encryption)[-_. ]?keys?(?:[^a-z]|$)|(?:^|[^a-z])keys(?:[^a-z]|$)|^key(?:\.[a-z0-9]+)?$|rootkey|\.pem$|\.key$|id_rsa|id_ed25519|\.p12$|\.pfx$|service[-_]?account|adminsdk|kubeconfig|wallet\.(?:dat|json)$|keystore|mnemonic|seed[-_]?phrase|recovery[-_]?(?:codes?|phrase|key)|backup[-_]?codes|\.local\.|^\.?mcp\.json$|^settings(?:\.local)?\.json$|^\.claude\.json$|^auth\.json$/i;
+const SENSITIVE_FILE = /(?:^|[\\/])(?:[^\\/]*\.env|\.env(?!\.(?:example|sample|template|dist)$)(?:\.[\w.-]+)?|secrets?\.(?:ya?ml|json|toml|ini|properties|env)|[^\\/]*\.tfstate(?:\.backup)?|environ|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|tfvars|ppk)|id_(?:rsa|dsa|ecdsa|ed25519)|\.npmrc|\.pypirc|\.netrc|_netrc|\.pgpass|\.git-credentials|\.htpasswd|kubeconfig[^\\/]*|credentials(?:\.json)?|[^\\/]*service[-_]?account[^\\/]*\.json|[^\\/]*adminsdk[^\\/]*\.json|\.docker[\\/]config\.json|\.kube[\\/]config)$/i;
+const CLAUDE_DIR = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"));
+const isInsideDir = (dir, p) => { const r = path.relative(dir, p); return !!r && !r.startsWith("..") && !path.isAbsolute(r); };
+// $env:NAME / $NAME / ${NAME} where NAME is a credential-like variable (not $PWD, $MONKEY_COUNT).
+const SECRET_VAR_RE = /\$(?:env:)?\{?(?:[A-Za-z0-9]+_)*(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|AUTH|CREDENTIALS?|PRIVATE_KEY)(?:_[A-Za-z0-9]+)*\b(?<!\b(?:OLD)?PWD)/i;
+const CODE_WORD_RE = /^(?:process|import\.meta|Deno|os|Object|Reflect|crypto|jwt|config|settings|self|this|window|globalThis|app|ctx|context)\.(?:env|environ|keys?)$/i;
+// Tool calls whose result would show a credentials file or environment variables. Their
+// result is replaced with a note. Best effort: a deny-list of common ways, not every way.
+function sensitiveTarget(tu) {
+  const i = tu.input || {};
+  const fp = String(i.file_path || i.notebook_path || "");
+  if (/^(Read|Edit|MultiEdit|Write|NotebookEdit)$/.test(tu.name) && SENSITIVE_FILE.test(fp)) return path.basename(fp);
+  if (tu.name === "Grep" && (SENSITIVE_FILE.test(String(i.path || "")) || /(?:^|[\\/{,])\.env\b|\.tfstate|secrets?\./i.test(String(i.glob || "")))) return "credentials file search";
+  if (/^(Bash|PowerShell)$/.test(tu.name) && typeof i.command === "string") {
+    const c = i.command;
+    if (/^[ \t]*(?:env|printenv|set|export[ \t]+-p|declare[ \t]+-x|Get-ChildItem[ \t]+env:|gci[ \t]+env:|dir[ \t]+env:|ls[ \t]+env:)[ \t]*(?:$|\|)/im.test(c)) return "environment dump";
+    if (/(?:^|[\s;&|(])printenv[ \t]+\w/.test(c) || SECRET_VAR_RE.test(c)) return "environment variable";
+    // A command that names a credentials file (cat, grep, python -c "open('.env')", source .env, ...).
+    // Only path-like words count: they contain a slash or a dot, and are not code such as process.env.
+    for (const tok of c.split(/[\s|;&<>()'"`=,]+/))
+      if (tok && /[\\/.]/.test(tok) && !CODE_WORD_RE.test(tok) && SENSITIVE_FILE.test(tok)) return path.basename(tok);
+  }
+  return null;
+}
 
 function noteTouchedFiles(b, ctx) {
   const i = b.input || {};
-  const add = (p) => {
-    if (typeof p === "string" && p) ctx.touchedFiles.set(path.resolve(p), true);
-  };
+  const list = [];
+  const add = (p) => { if (typeof p === "string" && p) list.push(isNetworkPath(p) ? p : path.resolve(ctx.cwd || ".", p)); };
   if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(b.name)) add(i.file_path || i.notebook_path);
   if (b.name === "SendUserFile" && Array.isArray(i.files)) i.files.forEach(add);
+  if (list.length) ctx.pendingTouches.set(b.id, list); // committed only when the tool result is not an error
 }
-
-function collectReports(touched) {
+function collectReports(touched, cwd) {
   const out = [];
   for (const p of touched.keys()) {
-    const ext = path.extname(p).toLowerCase();
-    if (!REPORT_EXT.has(ext)) continue;
-    if (SECRET_NAME.test(path.basename(p)) || /[\\/]Claude Handoffs[\\/]/i.test(p)) {
-      out.push({ path: p, note: "[not included: file name suggests credentials or it is itself a handoff]" });
-      continue;
-    }
-    let st;
-    try {
-      st = fs.statSync(p);
-    } catch {
-      out.push({ path: p, note: "[file no longer exists]" });
-      continue;
-    }
-    if (!st.isFile()) continue;
-    if (st.size > 5 * 1024 * 1024) {
-      out.push({ path: p, note: `[not included: ${formatSize(st.size)} is larger than the 5 MB report limit]` });
-      continue;
-    }
-    const buf = fs.readFileSync(p);
-    if (buf.includes(0)) {
-      out.push({ path: p, note: "[not included: binary content]" });
-      continue;
-    }
-    out.push({ path: p, content: buf.toString("utf8").replace(/^﻿/, "") });
+    if (!REPORT_EXT.has(path.extname(p).toLowerCase())) continue;
+    const r = readProjectFile(p, cwd);
+    if (r) out.push({ path: p, ...r });
   }
   return out;
+}
+
+// UNC (\\host\share), device (\\.\pipe\x, \\?\) and //host paths. Touching one on Windows can
+// open a network connection (and send NTLM credentials) or a named pipe, so they are never
+// passed to a filesystem call.
+// Also macOS/Linux automount points (/net/host, /Network/..., /afs/...), which contact a server.
+const NETWORK_PATH_RE = /^(?:\\\\|\/\/|\\\/|\/\\|\/(?:net|Network|afs)(?:[\\/]|$))/i;
+function isNetworkPath(p) {
+  return typeof p === "string" && NETWORK_PATH_RE.test(p.trim());
+}
+
+const CONFIG_DIRS = [...new Set([CLAUDE_DIR, path.resolve(os.homedir(), ".claude")])];
+let realConfigDirs = null; // CONFIG_DIRS with links resolved, computed on first use
+function inConfigDir(p) {
+  if (!realConfigDirs) realConfigDirs = CONFIG_DIRS.map((d) => { try { return fs.realpathSync.native(d); } catch { return null; } }).filter(Boolean);
+  return CONFIG_DIRS.some((d) => isInsideDir(d, p)) || realConfigDirs.some((d) => isInsideDir(d, p));
+}
+
+// The single gate for every file whose contents can enter an export. Returns
+//   { content } when it may be included, { note } when it is listed but not included, or
+//   null when it is not a regular file. Only regular files inside the project folder are
+//   read; no links are followed; network/device paths are never touched.
+function readProjectFile(p, cwd) {
+  if (typeof p !== "string" || !p) return null;
+  if (isNetworkPath(p)) return { note: "[not included: network or device path — not accessed]" };
+  const abs = path.resolve(cwd || ".", p);
+  if (isNetworkPath(abs)) return { note: "[not included: network or device path — not accessed]" };
+  const root = path.resolve(cwd || ".");
+  const name = path.basename(abs);
+  if (inConfigDir(abs)) return { note: "[not included: Claude configuration/memory file]" };
+  if (/[\\/]Claude Handoffs[\\/]/i.test(abs)) return { note: "[not included: it is itself a handoff export]" };
+  if (SECRET_NAME.test(name) || SENSITIVE_FILE.test(abs)) return { note: "[not included: file name suggests credentials or private data]" };
+  // NTFS alternate data streams (file.md:stream) are not ordinary project files.
+  if (process.platform === "win32" && abs.indexOf(":", 2) >= 0) return { note: "[not included: alternate data stream]" };
+  if (!isInsideDir(root, abs)) return { note: "[not included: outside the project folder]" };
+  let st;
+  try {
+    st = fs.lstatSync(abs);
+  } catch {
+    return { note: "[file no longer exists]" };
+  }
+  if (st.isSymbolicLink()) return { note: "[not included: symbolic link]" };
+  if (!st.isFile()) return null;
+  let real, realRoot;
+  try {
+    real = fs.realpathSync.native(abs);
+    realRoot = fs.realpathSync.native(root);
+  } catch {
+    return { note: "[not included: path could not be resolved]" };
+  }
+  // A linked parent folder (symlink or junction) can point outside the project.
+  if (!isInsideDir(realRoot, real) || SECRET_NAME.test(path.basename(real)) || SENSITIVE_FILE.test(real) || inConfigDir(real) || /[\\/]Claude Handoffs[\\/]/i.test(real))
+    return { note: "[not included: resolves outside the project folder]" };
+  // Read through one open handle that is checked against the path after opening. A hard
+  // link can make a file outside the project appear inside it, so those are refused.
+  let fd, buf;
+  try {
+    fd = fs.openSync(real, "r");
+    const fst = fs.fstatSync(fd, { bigint: true });
+    if (!fst.isFile()) return null;
+    // After opening, resolve the path again and check that it is still inside the project and
+    // is the very file the handle points to (a folder swapped for a link in between fails).
+    const again = fs.realpathSync.native(abs);
+    const ast = fs.statSync(again, { bigint: true });
+    if (!isInsideDir(realRoot, again) || ast.ino !== fst.ino || ast.dev !== fst.dev) return { note: "[not included: file changed while it was being read]" };
+    if (fst.nlink > 1n) return { note: "[not included: file has several hard links]" };
+    if (fst.size > 5n * 1024n * 1024n) return { note: `[not included: ${formatSize(Number(fst.size))} is larger than the 5 MB limit]` };
+    buf = Buffer.alloc(Number(fst.size));
+    let off = 0;
+    while (off < buf.length) { const n = fs.readSync(fd, buf, off, buf.length - off, off); if (!n) break; off += n; }
+    buf = buf.subarray(0, off);
+  } catch (err) {
+    return { note: `[not included: unreadable (${err.code || "error"})]` };
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+  }
+  if (buf.includes(0)) return { note: "[not included: binary content]" };
+  return { content: buf.toString("utf8").replace(/^\uFEFF/, "") };
 }
 
 // ---------------------------------------------------------------------------------------
@@ -522,16 +690,51 @@ const R = "[REDACTED]";
 // all-letter ("hunter") and all-digit ("482193") passwords are caught too. A bare value
 // directly followed by "(" "[" or a word character is code (getPassword()), not a secret.
 const PASSWORD_ASSIGN_RE = new RegExp(
-  String.raw`((?<![A-Za-z0-9])[A-Za-z0-9_\-]*?(?:passw(?:or)?d|passphrase|passcode|pwd|[_-]pass(?![A-Za-z])|(?<![A-Za-z])pass[_-][A-Za-z0-9_\-]*|(?<![A-Za-z])pin(?![A-Za-z])|secret)[A-Za-z0-9_\-]*["']?)` +
-    String.raw`(\s*(?::=|=>|:|=)\s*)` +
-    String.raw`(?:(["'\x60])([^"'\x60\n]{3,200})\3|([^\s"'\x60,;(){}<>\[\]]{3,200})(?![(\[\w]))`,
+  String.raw`((?<![A-Za-z0-9_\-])(?!(?<=\$\{?)(?:OLD)?PWD\b)[A-Za-z0-9_\-]{0,80}?(?:passw(?:or)?d|passphrase|passcode|pwd|[_-]pass(?![A-Za-z])|(?<![A-Za-z])pass[_-][A-Za-z0-9_\-]{0,40}|(?<![A-Za-z])pin(?![A-Za-z])|secret|mnemonic|seed[_-]?phrase|recovery[_-]?phrase)[A-Za-z0-9_\-]{0,40}(?:\\?["'])?)` +
+    String.raw`([ \t]*(?::=|=>|:|=)[ \t]*)` +
+    String.raw`(?:(\\?["'\x60])((?:(?!\3)(?:\\[^\n]|[^\n\\])){3,300})\3|([^\s"'\x60,;(){}<>\[\]]{3,200})(?![(\[\w]))`,
   "gi"
 );
 
 const SECRET_PATTERNS = [
-  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED PRIVATE KEY]"],
+  [/-----BEGIN ([A-Z0-9 ]{0,40})PRIVATE KEY-----[A-Za-z0-9+\/=\s:,.\-\\→]{0,20000}?-----END \1PRIVATE KEY-----/g, "[REDACTED PRIVATE KEY]"],
+  [redactKeyBodies],
+  // ---- audit additions --------------------------------------------------------------
+  [/-----BEGIN PGP PRIVATE KEY BLOCK-----(?:(?:\r?\n|\\n)[ \t]*(?:\d+[→\t][ \t]*)?(?:[A-Za-z0-9+\/=]{16,}|=[A-Za-z0-9+\/]{4}|[A-Za-z][A-Za-z-]{0,30}: [^\n\\]{0,200}))*(?:(?:\r?\n|\\n)[ \t]*(?:\d+[→\t][ \t]*)?-----END PGP PRIVATE KEY BLOCK-----)?/g, "[REDACTED PRIVATE KEY]"],
+  // unterminated PEM (truncated output): header plus the base64 lines after it
+  [/-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:(?:\r?\n|\\n)[ \t]*(?:\d+[→\t][ \t]*)?(?:[A-Za-z0-9+\/=]{16,}|(?:Proc-Type|DEK-Info):[^\n\\]{1,200})(?=[ \t]*(?:\r?\n|\\n|$)))*/g, "[REDACTED PRIVATE KEY]"],
+  // base64-wrapped PEM private keys (kubeconfig client-key-data, k8s tls.key)
+  [/LS0tLS1CRUdJTi[A-Za-z0-9+\/=]{16,}/g, (m) => (/PRIVATE KEY/.test(Buffer.from(m, "base64").toString("latin1")) ? "[REDACTED PRIVATE KEY]" : m)],
+  [/(Private-Lines:[ \t]*\d+[ \t]*\r?\n)(?:[ \t]*[A-Za-z0-9+\/=]+[ \t]*(?:\r?\n|$))+/g, "$1[REDACTED PRIVATE KEY]\n"],
+  [/\b(?:hf_[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{40,}|r8_[A-Za-z0-9]{30,}|lsv2_(?:pt|sk)_[A-Za-z0-9_]{30,}|pcsk_[A-Za-z0-9_]{30,}|pypi-AgE[A-Za-z0-9_-]{30,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{30,}|xapp-\d-[A-Za-z0-9-]{20,}|xox[a-z]-[A-Za-z0-9-]{10,}|whsec_[A-Za-z0-9+\/=]{20,}|gl(?:rt|dt|ptt|cbt|oas|ft|imt|agent|soat)-[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,}|1\/\/0[A-Za-z0-9_-]{30,}|hvs\.[A-Za-z0-9_-]{20,}|AGE-SECRET-KEY-1[A-Z0-9]{50,}|shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}|dop_v1_[a-f0-9]{64}|sntrys_[A-Za-z0-9+\/=_]{40,}|[xt]prv[1-9A-HJ-NP-Za-km-z]{100,}|[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}|\d{8,10}:AA[A-Za-z0-9_-]{30,})/g, R],
+  [/(https:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/webhooks)\/)[^\s"'<>)]+/g, "$1" + R],
+  [/(\bAuthorization\\?["']?[ \t]*[:=][ \t]*\\?["']?(?:Basic|Token|Bot)[ \t]+)[A-Za-z0-9+\/=._~-]{6,}/gi, "$1" + R],
+  [/(\b(?:Set-)?Cookie[ \t]*:[ \t]*)([^\r\n]+)/gi, (all, k, v) => k + v.replace(/((?:^|[;,][ \t]*)(?!(?:Path|Domain|Expires|Max-Age|SameSite|Priority)=)[^=;,\s]+=)([^;,\s]{8,})/gi, "$1" + R)],
+  [/(\b(?:AccountKey|SharedAccessKey|SharedAccessSignature)=)[^;\s"'<>]+/g, "$1" + R],
+  [/([?&]sig=)[^&\s"'#<>]+/g, "$1" + R],
+  [/(\bjdbc:oracle:[a-z]+:[^\/\s@:"']{1,200}\/)[^@\s"']{1,300}(@)/gi, "$1" + R + "$2"],
+  [/(\b(?:curl|wget|http|https|xh)\b[^\n]{0,200}?[ \t](?:-u|--user)[ \t]+["']?[^\s:"']{1,200}:)([^\s"']+)/gi, "$1" + R],
+  [/(\b(?:docker|podman|nerdctl|helm|buildah|skopeo)[ \t][^\n]{0,200}?[ \t](?:-p|--password)[ \t]+)(["']?)[^\s"']+\2/gi, (all, k, q) => (/\blogin\b/i.test(k) ? k + q + R + q : all)],
+  [/(\bsshpass[ \t]+-p[ \t]*)(["']?)[^\s"']+\2/gi, "$1$2" + R + "$2"],
+  [/(\b(?:sqlcmd|bcp|osql)\b[^\n]{0,300}?[ \t]-P[ \t]*)(["']?)[^\s"']+\2/g, "$1$2" + R + "$2"],
+  [/(\b(?:redis-cli|mongo|mongosh|mongodump|mongorestore|mongoexport|mongoimport)\b[^\n]{0,300}?[ \t](?:-a|-p|--pass(?:word)?)[ \t]+)(["']?)[^\s"']+\2/gi, "$1$2" + R + "$2"],
+  [/(\bpass:)[^\s"']+/g, "$1" + R],
+  [/(\bnet[ \t]+user[ \t]+\S+[ \t]+)(?!\/)(["']?)[^\s"'\/][^\s"']*\2/gi, "$1$2" + R + "$2"],
+  [/((?:^|\s)(?:--?(?:password|passwd|pass|pwd)|-Password)(?:=|[ \t]+))(["'])([^"'\n]{1,200})\2/gim, "$1$2" + R + "$2"],
+  [/(ConvertTo-SecureString[ \t]+(?:-String[ \t]+)?)(["'])([^"'\n]+)\2/gi, "$1$2" + R + "$2"],
+  [/(\baws[ \t]+configure[ \t]+set[ \t]+\S{0,64}?(?:secret|token|key)\S{0,64}[ \t]+)\S+/gi, "$1" + R],
+  [/(\bmachine[ \t]+\S+(?:[ \t]+login[ \t]+\S+)?[ \t]+password[ \t]+)\S+/gi, "$1" + R],
+  [/(<(?:[\w.-]{0,64}:)?[\w.-]{0,64}?(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key|private[_-]?key)[\w.-]{0,64}>)([^<\n]{3,300})(<\/)/gi, (all, open, v, close) => (DESCRIPTIVE_KEY.test(open.replace(/[<>]/g, "")) ? all : open + R + close)],
+  [/((?:key|name)[ \t]*=[ \t]*["'][^"'<>\n]{0,64}?(?:passw(?:or)?d|pwd|secret|api[_-]?key|apikey|token|connectionstring)[^"'<>\n]{0,64}["'][^<>\n]{0,200}?\bvalue[ \t]*=[ \t]*["'])([^"'\n]{3,300})/gi, "$1" + R],
+  [/((?:key|name)[ \t]*=[ \t]*["'][^"'<>\n]{0,64}?(?:passw(?:or)?d|pwd|secret|token)[^"'<>\n]{0,64}["'][ \t]*>)([^<\n]{3,300})(<)/gi, "$1" + R + "$3"],
+  [/(\bdefine[ \t]*\([ \t]*['"][A-Z0-9_]{0,64}?(?:PASSWORD|PASS|PWD|SECRET|KEY|SALT|TOKEN)[A-Z0-9_]{0,64}['"][ \t]*,[ \t]*)(['"])([^'"\n]{3,})\2/g, "$1$2" + R + "$2"],
+  [/("auth"[ \t]*:[ \t]*")([A-Za-z0-9+\/]{12,}={0,2})(")/g, "$1" + R + "$3"],
+  [/((?:^|\s)_auth[ \t]*=[ \t]*)\S+/gm, "$1" + R],
+  [/((?:passphrase|mnemonic|seed[_ -]?phrase|recovery[_ -]?phrase)[A-Za-z0-9_\-]{0,40}["']?[ \t]*[:=][ \t]*)(?!["'\[ ])([^\n]{3,})/gi, (all, k, v) => (isPlaceholder(v.trim()) ? all : k + R)],
+  // dotenv / env-dump lines (NAME=value to end of line: multi-word values, ";" "(" included)
+  [/^([ \t]*(?:\d+[→\t][ \t]*)?(?:export[ \t]+)?(?:(?:[A-Z][A-Z0-9_]{0,60})?(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SECRET|TOKEN|MNEMONIC)|[A-Z][A-Z0-9_]{0,60}(?:_PW|_PASS|_KEY|_AUTH|_DSN|_WEBHOOK|_PHRASE))[A-Z0-9_]{0,60}[ \t]*=(?![ \t]*["'$])[ \t]*)(?!\[REDACTED)([^\n#]{0,1000}[^\s#])/gm, (all, k, v) => (isPlaceholder(v) || /^[A-Za-z_][\w.]{0,60}\([^()\n]{0,200}\)$/.test(v) || (DESCRIPTIVE_KEY.test(envName(k)) && !/private[_-]?key$/i.test(envName(k))) ? all : k + R)],
   [/\bsk-ant-[A-Za-z0-9_\-]{10,}/g, R],
-  [/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}/g, R],
+  [/(?<![.\w-])sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}/g, (m) => (/\d/.test(m) ? R : m)],
   [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}/g, R],
   [/\bgithub_pat_[A-Za-z0-9_]{30,}/g, R],
   [/\bglpat-[A-Za-z0-9_\-]{20,}/g, R],
@@ -540,21 +743,24 @@ const SECRET_PATTERNS = [
   [/\bAIza[0-9A-Za-z_\-]{35}\b/g, R],
   [/\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}/g, R],
   [/\bnpm_[A-Za-z0-9]{36}\b/g, R],
-  [/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, R],
+  [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, R],
   [/(\bBearer\s+)[A-Za-z0-9._~+\/=-]{16,}/gi, "$1" + R],
   // scheme://user:password@host
-  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/]+:)[^\s@\/]{3,}(@)/gi, "$1" + R + "$2"],
+  [/((?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,30}:\/\/[^\s:@\/"'<>]{0,200}:)(?!\[REDACTED)([^\s"'<>\/]{1,300}?)(@)(?=[A-Za-z0-9.\-\[\]_]+(?::\d+)?(?:[\/?#\s"'<>;,)\\|}*]|$))/gi, "$1" + R + "$3"],
   // KEY=value / "key": "value" where the key names a secret and the value looks like one
   [
-    /((?:api[_-]?key|apikey|secret|token|passw(?:or)?d|pwd|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?key|credentials?)[A-Za-z0-9_\-]*["']?\s*[:=]\s*["']?)([^\s"'`,;(){}<>\[\]]{8,})/gi,
-    (all, k, v) => (/[0-9]/.test(v) && /[A-Za-z]/.test(v) && !/^\$|^process\.env|^os\.environ|REDACTED/.test(v) ? k + R : all),
+    /((?:api[_-]?key|apikey|secret|token|passw(?:or)?d|pwd|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?key|credentials?|subscription[_-]?key|account[_-]?key|client[_-]?key[_-]?data|(?:encryption|signing|master|app|license|admin|session)[_-]?key)[A-Za-z0-9_\-]{0,80}\\?["']?[ \t]*[:=][ \t]*\\?["']?)((?:\\[^\s"']|[^\s"'`,;(){}<>\[\]\\]){8,})/gi,
+    (all, k, v, off, str) => (str[off + all.length] !== "(" && /[0-9]/.test(v) && /[A-Za-z]/.test(v) && !/^\$|^process\.env|^os\.environ|REDACTED/.test(v) && !(DESCRIPTIVE_KEY.test(k.replace(/([a-z0-9])([A-Z])/g, "$1_$2")) && !/private[_-]?key|(?:secret|role)[_-]?id/i.test(k)) ? k + R : all),
   ],
   // Passwords: any value, including all-letter or all-digit ones ("password: hunter", "pin=4821").
   [PASSWORD_ASSIGN_RE, (all, k, sep, q, qv, bare) => passwordValue(all, k + sep, q, qv, bare)],
   // Command-line password flags: --password hunter2, --password=hunter2, -Password "x", -pHunter (mysql).
-  [/((?:^|\s)(?:--?(?:password|passwd|pass|pwd)|-Password)(?:=|\s+))(["']?)([^\s"']{3,})\2/gim, (all, k, q, v) => (isPlaceholder(v) ? all : `${k}${q}${R}${q}`)],
-  [/(\bmysql(?:dump|admin)?\b[^\n]*?\s-p)([^\s-][^\s]{2,})/gi, "$1" + R],
+  [/((?:^|\s)(?:--?(?:password|passwd|pass|pwd)|-Password)(?:=|[ \t]+))(["']?)([^\s"']{3,})\2/gim, (all, k, q, v) => (isPlaceholder(v) ? all : `${k}${q}${R}${q}`)],
+  [/(\bmysql(?:dump|admin)?\b[^\n]{0,300}?\s-p)([^\s-][^\s]{2,})/gi, "$1" + R],
 ];
+
+// Key words that describe a secret (its name, id, count, type...) rather than hold its value.
+const DESCRIPTIVE_KEY = /tokeniz|(?:^|[_\-])(?:name|names|id|ids|ref|refs|count|type|scanning|enabled|length|len|size|max|min|path|file|url|env|var|expiry|expires|seconds|ttl|timeout|primary|foreign|partition|sort|cache)(?:$|[_\-"'\\ \t:=])/i;
 
 const NOT_A_SECRET = /^(?:null|none|nil|true|false|undefined|string|str|number|int|integer|bool|boolean|object|any|optional|required|empty|hidden|masked|redacted|changeme|placeholder|secret|password|yes|no|on|off|env|process|self|this|new|function|lambda|type|text|hash|input|field|value)$/i;
 
@@ -568,7 +774,7 @@ function isPlaceholder(v) {
 function passwordValue(all, keyPart, quote, quoted, bare) {
   // Keys that describe a password rather than hold one: password_policy, pin_length, ...
   const words = keyPart.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/);
-  if (words.some((w) => /^(count|len|length|size|max|min|policy|rule|rules|hint|prompt|label|field|name|file|path|url|type|enabled|required|reset|expiry|expires|expiration|manager|strength|id|hash|hashed)$/.test(w)))
+  if (words.some((w) => /^(count|len|length|size|max|min|policy|rule|rules|ref|refs|scanning|scan|hint|prompt|label|field|name|file|path|url|type|enabled|required|reset|expiry|expires|expiration|manager|strength|id|hash|hashed)$/.test(w)))
     return all;
   const value = quote ? quoted : bare;
   const passwordKey = /passw|pwd|passphrase|passcode|(?:^|[_-])pass(?:$|[_\-"'])/i.test(keyPart.replace(/\s*(?::=|=>|:|=)\s*$/, ""));
@@ -577,7 +783,7 @@ function passwordValue(all, keyPart, quote, quoted, bare) {
   // Digit-only values under "secret" keys are usually counters (secret_files=12).
   if (!passwordKey && !words.includes("pin") && /^\d+$/.test(value)) return all;
   if (quote) {
-    if (isPlaceholder(quoted) || /\s{2,}/.test(quoted) || quoted.split(/\s+/).length > 3) return all;
+    if (isPlaceholder(quoted) || (!/passphrase|mnemonic|seed[_-]?phrase|recovery[_-]?phrase/i.test(keyPart) && (/\s{2,}/.test(quoted) || quoted.split(/\s+/).length > 3))) return all;
     return keyPart + quote + R + quote;
   }
   // Bare values: skip code references (config.secret), placeholders and CONSTANT_NAMES.
@@ -585,9 +791,46 @@ function passwordValue(all, keyPart, quote, quoted, bare) {
   return keyPart + R;
 }
 
+// The variable name of a dotenv match, without a line-number prefix, export or "=".
+const envName = (k) => k.replace(/^[ \t]*(?:\d+[→\t][ \t]*)?(?:export[ \t]+)?/, "").replace(/[ \t]*=[ \t]*$/, "");
+
 function redact(text) {
-  for (const [re, rep] of SECRET_PATTERNS) text = text.replace(re, rep);
+  for (const [re, rep] of SECRET_PATTERNS) text = typeof re === "function" ? re(text) : text.replace(re, rep);
   return text;
+}
+
+// A private-key header whose body is not a clean PEM block (quoted lines in code, JSON arrays,
+// echo commands, comment prefixes): the header is replaced and, on up to 5000 following lines,
+// every base64 run of 16+ characters, until the END line or two lines without such a run.
+// Linear: each character after a header is looked at a bounded number of times.
+function redactKeyBodies(text) {
+  const HDR = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
+  const RUN = /[A-Za-z0-9+\/=]{16,}/g;
+  let out = "", last = 0, m;
+  while ((m = HDR.exec(text))) {
+    out += text.slice(last, m.index) + "[REDACTED PRIVATE KEY]";
+    let pos = m.index + m[0].length, misses = 0;
+    for (let n = 0; n < 5000 && pos < text.length; n++) {
+      const a = text.indexOf("\n", pos), b = text.indexOf("\\n", pos);
+      let end = a < 0 ? (b < 0 ? text.length : b) : b < 0 ? a : Math.min(a, b);
+      const sepLen = end === text.length ? 0 : text.startsWith("\\n", end) && end !== a ? 2 : 1;
+      const seg = text.slice(pos, end);
+      const endIdx = seg.search(/-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/);
+      if (endIdx >= 0) {
+        out += seg.slice(0, endIdx).replace(RUN, R) + seg.slice(endIdx);
+        pos = end;
+        break;
+      }
+      const has = /[A-Za-z0-9+\/=]{16,}/.test(seg);
+      if (n > 0 && !has && !/(?:Proc-Type|DEK-Info|Comment|Version)[ \t]*:/.test(seg) && ++misses >= 2) break;
+      if (has) misses = 0;
+      out += seg.replace(RUN, R) + text.slice(end, end + sepLen);
+      pos = end + sepLen;
+    }
+    last = pos;
+    HDR.lastIndex = Math.max(pos, m.index + m[0].length);
+  }
+  return out + text.slice(last);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -597,10 +840,13 @@ function redact(text) {
 function desktopDir() {
   if (process.platform === "win32") {
     try {
+      // Absolute path: Windows would otherwise also look for reg.exe in the current
+      // (project) folder, where a repository could plant one.
+      const reg = path.join(process.env.SystemRoot || process.env.windir || "C:\\Windows", "System32", "reg.exe");
       const out = execFileSync(
-        "reg",
+        reg,
         ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders", "/v", "Desktop"],
-        { encoding: "utf8", windowsHide: true, timeout: 5000 }
+        { encoding: "utf8", windowsHide: true, timeout: 5000, cwd: os.homedir(), stdio: ["ignore", "pipe", "ignore"] }
       );
       const m = /Desktop\s+REG_(?:EXPAND_)?SZ\s+(.+)/i.exec(out);
       if (m) {
@@ -613,10 +859,13 @@ function desktopDir() {
     }
   }
   if (process.platform === "linux") {
-    // XDG desktop folder (may be localized, e.g. ~/Schreibtisch).
+    // XDG desktop folder (may be localized, e.g. ~/Schreibtisch), read from user-dirs.dirs
+    // directly rather than by running a program.
     try {
-      const out = execFileSync("xdg-user-dir", ["DESKTOP"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
-      if (out && out !== os.homedir() && fs.existsSync(out)) return out;
+      const conf = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "user-dirs.dirs");
+      const m = /^\s*XDG_DESKTOP_DIR\s*=\s*"([^"\n]*)"/m.exec(fs.readFileSync(conf, "utf8"));
+      const out = m && m[1].replace(/^\$HOME(?=\/|$)/, os.homedir());
+      if (out && path.isAbsolute(out) && path.resolve(out) !== path.resolve(os.homedir()) && fs.existsSync(out)) return out;
     } catch {}
   }
   const p = path.join(os.homedir(), "Desktop");
@@ -630,7 +879,20 @@ function projectName(cwd, entries) {
 }
 
 function safeName(s) {
-  return s.replace(/[<>:"/\\|?*\x00-\x1f]+/g, "_").replace(/\s+/g, "-").replace(/^[.\-_]+|[.\-_]+$/g, "").slice(0, 80) || "session";
+  let n = String(s)
+    .replace(/\p{Cf}/gu, "") // invisible format/bidi controls (e.g. U+202E) can disguise a name
+    .replace(/[<>:"/\\|?*\x00-\x1f\x7f]+/g, "_")
+    .replace(/\s+/g, "-")
+    .replace(/^[.\-_]+|[.\-_]+$/g, "");
+  // At most 80 characters and 120 UTF-8 bytes, cut on a character boundary.
+  let out = "";
+  for (const ch of n) {
+    if ([...out].length >= 80 || Buffer.byteLength(out + ch) > 120) break;
+    out += ch;
+  }
+  out = out.replace(/[.\-_]+$/g, "");
+  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(out)) out = "_" + out; // Windows device names
+  return out || "session";
 }
 
 function stamp(d) {
@@ -638,10 +900,19 @@ function stamp(d) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
 }
 
-function uniqueFile(dir, base) {
-  let f = path.join(dir, base + ".txt");
-  for (let n = 2; fs.existsSync(f); n++) f = path.join(dir, `${base}_${n}.txt`);
-  return f;
+// Creates a new file (never overwrites, never follows a link planted at the name): exclusive
+// create, retrying with _2, _3, ... when another export took the name first.
+function writeUnique(dir, base, text) {
+  for (let n = 1; n < 1000; n++) {
+    const f = path.join(dir, n === 1 ? `${base}.txt` : `${base}_${n}.txt`);
+    try {
+      fs.writeFileSync(f, text, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      return f;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+    }
+  }
+  throw new Error("could not find a free file name");
 }
 
 function formatSize(bytes) {
@@ -651,7 +922,7 @@ function formatSize(bytes) {
   return u === 0 ? `${bytes} bytes` : `${v.toFixed(1)} ${units[u]} (${bytes.toLocaleString("en-US")} bytes)`;
 }
 
-module.exports = { exportHandoff, detectMode, isGenuinePrompt, redact };
+module.exports = { exportHandoff, detectMode, isGenuinePrompt, redact, readProjectFile, isNetworkPath, safeName, resultMessage, desktopDirForTest: desktopDir };
 
 if (require.main === module) {
   try {

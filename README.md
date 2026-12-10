@@ -25,26 +25,29 @@ No summarization. No API calls. No external dependencies. Just your context, rea
 
 ## Install
 
-You need [Node.js](https://nodejs.org) 18 or newer and Claude Code (the CLI, or the Code tab in Claude Desktop).
+You need [Node.js](https://nodejs.org) 18 or newer and Claude Code 2.1.299 or newer (the CLI, or the Code tab in Claude Desktop).
+
+> **Warning:** the npm package called `claude-handoff` (`npx claude-handoff`, `npm i -g claude-handoff`) is a **different, unrelated project, not ours**. This one installs only from GitHub, with the `github:` prefix shown here.
+
+There are three ways to install, from most convenient to most careful:
+
+**1. Convenient: the latest version from GitHub.**
 
 ```sh
 npx github:obeseabbas/claude-handoff
 ```
 
-To pin a release, add its tag:
+**2. Immutable: a release's full commit SHA.** A tag or branch can be moved; a full commit SHA always names the same code. Each release page lists its SHA and the exact command. For 1.0.2:
 
 ```sh
-npx github:obeseabbas/claude-handoff#v1.0.1
+npx github:obeseabbas/claude-handoff#<full commit SHA from the v1.0.2 release page>
 ```
 
-Or from a clone:
+**3. Inspect before you install.** Download, read and check the source, then run the installer yourself. See [Inspecting before you install](#inspecting-before-you-install).
 
-```sh
-git clone https://github.com/obeseabbas/claude-handoff
-node claude-handoff/src/install.js
-```
+**Network use.** Installing with `npx` downloads the repository from GitHub; that download is the only network activity. The installer itself, the hook and every export run locally: they make no network requests and no model requests.
 
-Then **start a new Claude Code session** and type `/handoff`. Claude Code reads hooks when a session starts, so sessions that were already open won't see it.
+Then type `/handoff` in Claude Code. If an already-open session doesn't recognise it, start a new session.
 
 handoff installs once for your user account, so it works in every project and with every model. The same install covers the Claude Code CLI and the Code tab in Claude Desktop, because both read `~/.claude/settings.json`.
 
@@ -81,7 +84,7 @@ See [`examples/clean-export.txt`](examples/clean-export.txt) for a complete clea
 
 Clean mode only selects; it never rewrites. Every line it keeps is verbatim.
 
-- **Your prompts.**
+- **Your prompts**, and any `!` shell commands you ran, with their output.
 - **Every main-thread assistant message**, including progress updates, decisions, findings, warnings, blockers and final answers.
 - **One-line markers** showing where subagents were launched, reports arrived, background tasks finished and context was compacted.
 - **Every subagent's final report**, plus its name, type, requested model, reasoning effort, the models it actually used, timestamps and completion status.
@@ -93,7 +96,7 @@ Clean mode only selects; it never rewrites. Every line it keeps is verbatim.
 It leaves out:
 - raw tool calls and results (except ones that carry a final subagent report)
 - intermediate source code
-- terminal output and diffs
+- terminal output from Claude's tools, and diffs (your own `!` commands and their output are kept)
 - the subagents' working transcripts
 - compaction summaries
 - harness bookkeeping and private reasoning
@@ -126,40 +129,91 @@ hook answers {"decision": "block"} ──► the prompt never reaches the model
 
 - **The hook.** Claude Code passes every prompt to `UserPromptSubmit` hooks before sending anything to the model. handoff's hook exits silently, in about a tenth of a second, for anything that isn't `/handoff`, so your normal prompts are untouched. For `/handoff` it does the export locally and returns `decision: block`, so no model request is made and no tokens are spent.
 - **The blocked-prompt label.** Claude Code always prefixes a hook's block message with *"UserPromptSubmit operation blocked by hook"*. In this case it means "handled locally". Hooks have no way to change that label.
-- **The `/` menu entry.** The installer also adds a tiny `handoff` skill, so `/handoff` shows up in the `/` menu. The hook intercepts the command before the skill expands. The skill's text only reaches a model if the hook is missing, and it then just says the hook isn't active.
-- **Where things are installed:**
-  - `~/.claude/hooks/handoff/handoff.js` and `clean.js` (Node standard library only)
-  - two hook entries in `~/.claude/settings.json`: `UserPromptSubmit`, and `UserPromptExpansion` with matcher `handoff`
-  - `~/.claude/skills/handoff/SKILL.md`
+- **The `/` menu entry.** The installer also adds a tiny `handoff` skill, so `/handoff` shows up in the `/` menu. The hook intercepts the command before the skill expands. If the hook cannot start or times out, the `/handoff` command is blocked rather than sent on. Only when hooks are not running at all (turned off by `disableAllHooks` or organisation policy, `--bare`/`--safe-mode`, an untrusted folder, or handoff not installed) does the skill's one-paragraph text reach the model as an ordinary request. It then says nothing was exported.
+- **Every project.** handoff is installed for your user account, so `/handoff` means this command in every project. That includes projects that define their own `handoff` skill or command.
 
-  `CLAUDE_CONFIG_DIR` is respected.
-- **Your settings are preserved.**
-  - The installer adds its two hook entries and changes nothing else.
-  - It writes a timestamped backup (`settings.json.bak-handoff-…`) before every change.
-  - It refuses to touch a `settings.json` that isn't valid JSON.
-  - Re-running it is safe and never duplicates anything.
+## Security & Privacy
 
-## Privacy and redaction
+This is a summary. [SECURITY.md](SECURITY.md) has the details, and [SECURITY_AUDIT.md](SECURITY_AUDIT.md) has the latest audit, an AI-assisted review rather than an independent penetration test.
 
-handoff never makes network requests. Exports stay on your machine until you share them.
+**What installing changes.** All paths below are under your Claude config folder: `~/.claude`, or `CLAUDE_CONFIG_DIR`.
 
-**Every mode leaves out:**
-- private reasoning (thinking) blocks
-- harness metadata: environment snapshots, API bookkeeping and system reminders
+| Path | Change |
+|---|---|
+| `settings.json` | Two hook entries are added: `UserPromptSubmit`, and `UserPromptExpansion` with matcher `handoff`. No other setting changes; the file is rewritten as 2-space JSON. A byte-exact backup, `settings.json.bak-handoff-<time>`, is written first. |
+| `hooks/handoff/` | `handoff.js`, `clean.js`, and `.handoff-manifest.json` (SHA-256 hashes of the installed files, used to recognise handoff's unchanged files) |
+| `skills/handoff/SKILL.md` | The `/` menu entry |
 
-**Credentials are replaced with `[REDACTED]` by pattern:**
-- API keys: Anthropic, OpenAI, GitHub, GitLab, AWS, Slack, Google, Stripe and npm
-- JWTs, `Bearer` tokens and private-key blocks
-- passwords inside URLs
-- `KEY=value` and `"key": "value"` secrets
-- password-type values, including all-letter and all-digit ones (`password: hunter`, `DB_PASS=letmein`)
-- numeric PINs
-- `--password` / `-Password` / `mysql -p…` flags
+The installer:
+- needs no administrator rights, installs no dependencies and makes no network requests
+- refuses to overwrite a `handoff` skill or hook folder that it didn't create, or a handoff file you have edited
+- refuses an unexpected or invalid `settings.json`
 
-**Limitations:**
-- Redaction is pattern-based. It cannot recognise a secret that has no recognisable shape or label, such as a random string pasted on its own line.
-- It errs on the side of redacting, so you may occasionally see harmless values replaced.
-- **Read an export before you share it.** It contains your code, file paths and conversation.
+**What the hook does, and why.** Claude Code passes every prompt you type to the hook, because that is the only way to catch `/handoff` before it reaches the model. For any other prompt the hook exits within about a tenth of a second, without writing, logging or sending anything.
+
+**What an export reads and writes:**
+- **Reads:** the current session's transcript and its subagent transcripts.
+  - Full modes also read the current contents of report files (`.md`, `.txt`, `.json`, `.yaml`, `.log`, …) that the session wrote successfully, or sent to you, inside the project folder.
+  - Clean modes also read the project's README and status files, but only in a git project.
+  - Files outside the project, linked files, hard-linked files, network paths, Claude's own config and memory folders, and files with credential-like names are listed, never read.
+- **Writes:** one new `.txt` file in `Desktop/Claude Handoffs` (or `HANDOFF_OUT_DIR`). On macOS and Linux it is readable only by you. It never overwrites an existing file.
+
+**What each mode includes:** see [Commands](#commands) and [What clean mode keeps](#what-clean-mode-keeps). Full modes include tool output verbatim. That covers command output, file contents Claude read, and web pages it fetched.
+
+**No network.** Exports make no network requests and no model requests, and they start no other programs. The one exception is on Windows: unless `HANDOFF_OUT_DIR` is set, each export reads the Desktop location from the registry with `reg.exe`, run by absolute path.
+
+**Redaction has limits.** Known credential formats are replaced with `[REDACTED]`:
+- provider API keys and tokens
+- JWTs, `Bearer`/`Basic`/`Token` authorization values, cookies, private keys and URL passwords
+- `KEY=value` and `"key": "value"` secrets, including in JSON-escaped text
+- password flags and connection strings
+
+When Claude reads a file with a credentials-style name (`.env`, `.npmrc`, `.netrc`, `credentials`, `secrets.yml`, SSH keys, …) with the Read, Edit or Grep tool or names it in a shell command, or dumps environment variables, that result is replaced with a note. This is a list of common cases, not a guarantee: other ways of reading such files are only pattern-redacted. Redaction is pattern matching, so it **will miss** some secrets:
+- secrets with no label or known shape
+- secrets split across lines, or with the value on the next line (`password:` then the value on its own line)
+- secrets disguised with look-alike characters
+
+**Read an export before you share it.**
+
+**Where your exports go.** If your Desktop is synced by OneDrive, iCloud, Dropbox or Google Drive, exports are uploaded with it. handoff warns when it detects this. Set `HANDOFF_OUT_DIR` to a local folder to avoid it. Exports are not removed when Claude Code deletes old transcripts.
+
+**Pasting an export into another AI.** An export contains text that came from outside your conversation: web pages, tool output and repository files. Some of it may be written to manipulate an AI that reads it (prompt injection). handoff ends each real section marker with a random per-export code, which the export's header names. A line that looks like a marker but lacks the code did not come from handoff. This makes forged structure easier to spot; it does not make the content inside a section trustworthy. Treat the export as untrusted input, and don't give an AI that reads it tools it could misuse.
+
+### Inspecting before you install
+
+Nothing below runs any downloaded code until the last step.
+
+1. **Download** the release at its full commit SHA (from the release page), with git or as an archive:
+
+   ```sh
+   git clone https://github.com/obeseabbas/claude-handoff
+   cd claude-handoff
+   git checkout <full commit SHA>
+   git log -1 --format=%H       # must print the same SHA
+   ```
+
+   Without git, download `https://github.com/obeseabbas/claude-handoff/archive/<full commit SHA>.zip` and unpack it.
+
+2. **Read** `src/install.js`, `src/handoff.js` and `src/clean.js`. They use only Node's standard library; there are no dependencies.
+
+3. **Verify the checksums** against `SHA256SUMS.txt` on the release page:
+
+   ```sh
+   sha256sum src/*.js           # Linux, Git Bash
+   shasum -a 256 src/*.js       # macOS
+   ```
+
+   ```powershell
+   Get-FileHash src\*.js -Algorithm SHA256   # Windows PowerShell
+   ```
+
+4. **Optionally test** with `npm test`. The tests use only temporary folders and synthetic data.
+
+5. **Install** with `node src/install.js`. After installing, `hooks/handoff/.handoff-manifest.json` in your Claude config folder holds the hashes of what was installed.
+
+### Reporting a vulnerability
+
+Please report it privately. See [SECURITY.md](SECURITY.md).
 
 ## Platforms
 
@@ -169,7 +223,7 @@ handoff never makes network requests. Exports stay on your machine until you sha
 | Windows, macOS and Linux: exporter, clean mode, redaction, installer | **Tested in CI** (GitHub Actions) on all three platforms with Node 20 and 22 |
 | macOS and Linux with a real Claude Code session | **Expected to work, not yet verified.** Same hook mechanism and file layout. Reports welcome |
 
-The Desktop folder is found from the Windows shell-folder setting, from `xdg-user-dir` on Linux, or as `~/Desktop`. If there is no Desktop folder, the home folder is used. Set `HANDOFF_OUT_DIR` to save somewhere else.
+The Desktop folder is found from the Windows shell-folder setting, from `~/.config/user-dirs.dirs` on Linux, or as `~/Desktop`. If there is no Desktop folder, the home folder is used. Set `HANDOFF_OUT_DIR` to save somewhere else.
 
 Claude Code's transcript format is internal and can change between releases. handoff was built against Claude Code 2.1.3xx. If an update changes the format, exports may miss content until handoff is updated, so please open an issue.
 
@@ -181,7 +235,7 @@ npx github:obeseabbas/claude-handoff --uninstall
 
 Or, from a clone: `node src/install.js --uninstall`.
 
-This removes the hook entries, the scripts and the skill, and leaves every other setting as it was. Exports already on your Desktop are not deleted.
+This removes handoff's two hook entries, its scripts and its skill, and leaves every other setting as it was. Any file you added to those folders yourself is kept and listed. Exports already on your Desktop are not deleted, and neither are the `settings.json.bak-handoff-…` backups. Delete those yourself if you no longer need them.
 
 ## Tests
 
@@ -189,13 +243,18 @@ This removes the hook entries, the scripts and the skill, and leaves every other
 npm test
 ```
 
-There are no dependencies to install. The suite runs three tests:
+There are no dependencies to install. Every test runs in temporary folders with synthetic data, never in your real Claude config. The suite runs four tests:
 
 - **`tests/redact-test.js`:** what must be redacted and what must be left alone.
 - **`tests/install-test.js`:** installs into a temporary config folder that already has user settings and other hooks, then checks they survive install, reinstall and uninstall unchanged.
 - **`tests/clean-test.js`:** a synthetic five-subagent session run through the hook entry point, covering all four commands. It includes duplicate and missing agent messages, a failed agent, an agent that reports twice, code edits, terminal output, a compaction summary and test passwords.
+- **`tests/security-test.js`:** regression checks for the findings in [SECURITY_AUDIT.md](SECURITY_AUDIT.md) (the register says which test covers which finding). Among them:
+  - file-access limits, network paths, links and the redaction corpus
+  - forged markers, malformed and adversarial input, and concurrent exports
+  - installer ownership, failure and rollback
+  - a check that no network, socket or child process is used during exports
 
-There is also an optional end-to-end test, `tests/run-test.sh`. It needs the `claude` CLI and bash. It drives real Claude Code sessions against `tests/mock-api.js`, a local stand-in for the Anthropic API that counts requests, and checks that all four commands make **zero** model requests.
+There is also an optional end-to-end test, `tests/run-test.sh`. It needs the `claude` CLI and bash. It installs the working tree into a throwaway Claude config folder. It then drives real Claude Code sessions against `tests/mock-api.js`, a local stand-in for the Anthropic API that counts requests, and checks that all four commands make **zero** model requests.
 
 You can also export any transcript directly:
 

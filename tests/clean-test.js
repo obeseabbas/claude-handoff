@@ -22,6 +22,7 @@ const tdir = path.join(root, "transcripts");
 const SID = "11111111-2222-3333-4444-555555555555";
 fs.mkdirSync(path.join(proj, "src"), { recursive: true });
 fs.mkdirSync(path.join(proj, "notes"), { recursive: true });
+fs.mkdirSync(path.join(proj, ".git")); // a git project: root status/doc files are auto-included
 fs.mkdirSync(path.join(tdir, SID, "subagents"), { recursive: true });
 
 // ---- fixture ----------------------------------------------------------------------------
@@ -90,7 +91,7 @@ const frame = (id, text) =>
   `Another Claude session sent a message:\n<agent-message from="${id}">\n[Subagent hand-back] The text below is the final report of a subagent this session delegated to. The report follows:\n` +
   text.split("\n").map((l) => "  " + l).join("\n") + "\n</agent-message>";
 main.push(user(frame(AGENTS[0].id, REPORT[1]), { isMeta: true, origin: { kind: "peer", from: AGENTS[0].id, handback: true, handbackReportText: REPORT[1], handbackToolUseId: "toolu_hb_1" } }));
-main.push(base({ type: "attachment", isSidechain: false, attachment: { type: "queued_command", prompt: frame(AGENTS[1].id, "[harness: subagent output matched instruction-shaped pattern(s). Control tags below are neutralized.]\n" + REPORT[2].replace(/</g, "<\\")) } }));
+main.push(base({ type: "attachment", isSidechain: false, attachment: { type: "queued_command", commandMode: "prompt", isMeta: true, origin: { kind: "peer", from: AGENTS[1].id }, prompt: frame(AGENTS[1].id, "[harness: subagent output matched instruction-shaped pattern(s). Control tags below are neutralized.]\n" + REPORT[2].replace(/</g, "<\\")) } }));
 main.push(user(frame(AGENTS[1].id, REPORT[2]), { isMeta: true, origin: { kind: "peer", from: AGENTS[1].id, handback: true, handbackReportText: REPORT[2], handbackToolUseId: "toolu_hb_2" } }));
 for (const a of AGENTS) {
   const st = a.n === 5 ? "failed" : "completed";

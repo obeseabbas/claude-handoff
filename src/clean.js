@@ -16,8 +16,9 @@ const path = require("path");
 const crypto = require("crypto");
 
 const DOC_EXT = new Set([".md", ".markdown", ".txt", ".rst", ".adoc"]);
-const STATUS_DOC_RE = /^(readme|claude|agents|status|project[-_ ]?status|progress|roadmap|changelog|todo|decisions|handoff|notes|plan)([-_. ][^\\/]*)?\.(md|markdown|txt|rst|adoc)$/i;
-const CLAUDE_DIR = path.join(require("os").homedir(), ".claude");
+// Project status/documentation files in the project root, included even when not edited.
+// (Personal notes are only included when edited in the range; *.local.* files never are.)
+const STATUS_DOC_RE = /^(readme|claude|agents|status|project[-_ ]?status|progress|roadmap|changelog|todo|decisions|handoff|plan)([-_. ][^\\/]*)?\.(md|markdown|txt|rst|adoc)$/i;
 const AGENT_TOOLS = new Set(["Agent", "Task"]);
 const PLACEHOLDER_RESULT = /report was delivered to you as a message|^\s*Async agent launched successfully/i;
 
@@ -72,8 +73,11 @@ function buildClean(o) {
     return list && list.length === 1 ? list[0].id : null;
   };
 
-  const handleText = (t, ts, origin) => {
-    // Messages from subagents / other sessions.
+  const handleText = (t, ts, origin, meta) => {
+    // Messages from subagents / other sessions. Only entries the harness delivered (a peer or
+    // task-notification origin, or a meta entry) are parsed: typed prompts and the user's own
+    // shell output can contain the same tags.
+    if (!fromHarness(origin, meta)) return;
     if (origin && origin.kind === "peer" && origin.from) {
       const body = typeof origin.handbackReportText === "string" && origin.handbackReportText.trim()
         ? origin.handbackReportText
@@ -107,10 +111,10 @@ function buildClean(o) {
         }
         continue;
       }
-      handleText(typeof c === "string" ? c : H.textOf(c), e.timestamp, e.origin);
+      handleText(typeof c === "string" ? c : H.textOf(c), e.timestamp, e.origin, e.isMeta);
     } else if (e.type === "attachment" && e.attachment && e.attachment.type === "queued_command") {
       const p = e.attachment.prompt;
-      handleText(typeof p === "string" ? p : H.textOf(p), e.timestamp, e.attachment.origin);
+      handleText(typeof p === "string" ? p : H.textOf(p), e.timestamp, e.attachment.origin, e.isMeta || e.attachment.isMeta === true || e.attachment.commandMode === "task-notification");
     }
   }
 
@@ -127,7 +131,8 @@ function buildClean(o) {
       for (const b of e.message.content) {
         if (b && b.type === "tool_use" && b.name === "SubagentHandback") {
           const i = b.input || {};
-          const text = typeof i.message === "string" ? i.message : typeof i.report === "string" ? i.report : JSON.stringify(i, null, 2);
+          let text = typeof i.message === "string" ? i.message : typeof i.report === "string" ? i.report : null;
+          if (text === null) try { text = JSON.stringify(i, null, 2); } catch { text = "[report could not be rendered]"; }
           addReport(inf.id, "SubagentHandback", e.timestamp, text);
         }
       }
@@ -182,8 +187,10 @@ function buildClean(o) {
   // ---- conversation --------------------------------------------------------------------
   const conv = [];
   let prompts = 0, assistantMsgs = 0, compactions = 0;
-  const add = (lab, ts, text) => conv.push("", `---- ${lab}${ts ? "  [" + ts + "]" : ""} ----`, text);
-  const mark = (ts, text) => conv.push(`  • ${text}${ts ? "  [" + ts + "]" : ""}`);
+  const T = H.tag || "";
+  const one = H.oneLine || String;
+  const add = (lab, ts, text) => conv.push("", one(`---- ${lab}${ts ? "  [" + ts + "]" : ""} ----`) + T, text);
+  const mark = (ts, text) => conv.push(one(`  • ${text}${ts ? "  [" + ts + "]" : ""}`) + T);
 
   for (const e of slice) {
     if (e.type === "user") {
@@ -196,7 +203,10 @@ function buildClean(o) {
         add("USER PROMPT", e.timestamp, typeof c === "string" ? c : H.renderBlocks(c));
         continue;
       }
-      markReports(typeof c === "string" ? c : H.textOf(c), e.timestamp, e.origin);
+      const text = typeof c === "string" ? c : H.textOf(c);
+      const shell = /^\s*<bash-(input|stdout|stderr)>/.exec(text || "");
+      if (shell) { add(shell[1] === "input" ? "USER SHELL COMMAND" : "USER SHELL OUTPUT", e.timestamp, text); continue; }
+      if (fromHarness(e.origin, e.isMeta)) markReports(text, e.timestamp, e.origin);
     } else if (e.type === "assistant") {
       const c = e.message && e.message.content;
       const blocks = typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
@@ -207,8 +217,9 @@ function buildClean(o) {
         } else if (b && b.type === "tool_use" && launches.has(b.id)) {
           const ids = (subagents.get(b.id) || []).map((a) => a.id);
           const i = b.input || {};
-          const who = [i.name, i.subagent_type, i.description].filter(Boolean).join(" — ") || b.name;
-          const extra = [i.model && `model ${i.model}`, i.effort && `effort ${i.effort}`, i.run_in_background && "background"].filter(Boolean).join(", ");
+          const str = (x) => (typeof x === "string" ? x : "");
+          const who = [str(i.name), str(i.subagent_type), str(i.description)].filter(Boolean).join(" — ") || str(b.name);
+          const extra = [typeof i.model === "string" && `model ${i.model}`, typeof i.effort === "string" && `effort ${i.effort}`, i.run_in_background === true && "background"].filter(Boolean).join(", ");
           mark(e.timestamp, `[subagent launched: ${who}${extra ? " (" + extra + ")" : ""}${ids.length ? " → " + ids.map((x) => `${label.get(x)} agent ${x}`).join(", ") : ""}]`);
         }
       }
@@ -216,7 +227,7 @@ function buildClean(o) {
       const p = e.attachment.prompt;
       const t = typeof p === "string" ? p : H.textOf(p);
       if (!t || H.isHandoffText(t)) continue;
-      if (/<(agent-message|task-notification)\b/.test(t)) markReports(t, e.timestamp, e.attachment.origin);
+      if (/<(agent-message|task-notification)\b/.test(t) && fromHarness(e.attachment.origin, e.isMeta || e.attachment.isMeta === true || e.attachment.commandMode === "task-notification")) markReports(t, e.timestamp, e.attachment.origin);
       else add("QUEUED USER MESSAGE", e.timestamp, t);
     }
   }
@@ -261,10 +272,10 @@ function buildClean(o) {
       ["Status", statusParts.join("; ") || "no completion recorded"],
       ["Reports", `${a.unique.length} unique` + (a.unique.reduce((n, u) => n + u.alsoVia.length, 0) ? `, ${a.unique.reduce((n, u) => n + u.alsoVia.length, 0)} exact duplicate(s) omitted` : "")],
     ].filter(([, v]) => v !== undefined && v !== null && v !== "");
-    sub.push("", H.bar("~"), `${label.get(a.id)}  SUBAGENT ${a.id}${fields.find((f) => f[0] === "Description") ? " — " + fields.find((f) => f[0] === "Description")[1] : ""}`, H.bar("~"));
+    sub.push("", H.bar("~"), one(`${label.get(a.id)}  SUBAGENT ${a.id}${fields.find((f) => f[0] === "Description") ? " — " + fields.find((f) => f[0] === "Description")[1] : ""}`) + T, H.bar("~"));
     for (const [k, v] of fields) sub.push(`${(k + ":").padEnd(18)}${v}`);
     a.unique.forEach((u, n) => {
-      sub.push("", `---- ${label.get(a.id)} report ${n + 1} of ${a.unique.length} — ${u.source}${u.ts ? "  [" + u.ts + "]" : ""} ----`);
+      sub.push("", one(`---- ${label.get(a.id)} report ${n + 1} of ${a.unique.length} — ${u.source}${u.ts ? "  [" + u.ts + "]" : ""} ----`) + T);
       if (u.alsoVia.length) sub.push(`(identical copy also delivered via: ${u.alsoVia.join("; ")})`);
       sub.push(u.text.replace(/\s+$/, ""));
     });
@@ -279,8 +290,11 @@ function buildClean(o) {
   const docHashes = new Map();
   const candidates = [];
   for (const f of inventory.files) if (DOC_EXT.has(path.extname(f.path).toLowerCase())) candidates.push({ p: f.path, why: f.status });
+  // Root status/doc files are auto-included only in a project folder (a git repository root),
+  // never in the home folder or an ordinary folder such as Documents.
   try {
-    for (const name of fs.readdirSync(cwd)) if (STATUS_DOC_RE.test(name)) candidates.push({ p: path.join(cwd, name), why: "project status / documentation" });
+    if (cwd && !H.isNetworkPath(cwd) && path.resolve(cwd).toLowerCase() !== path.resolve(require("os").homedir()).toLowerCase() && fs.existsSync(path.join(cwd, ".git")))
+      for (const name of fs.readdirSync(cwd)) if (STATUS_DOC_RE.test(name)) candidates.push({ p: path.join(cwd, name), why: "project status / documentation" });
   } catch {}
   const done = new Set();
   for (const c of candidates) {
@@ -288,15 +302,12 @@ function buildClean(o) {
     if (done.has(key)) continue;
     done.add(key);
     const rel = relTo(cwd, c.p);
-    if (H.SECRET_NAME.test(path.basename(c.p)) || /[\\/]Claude Handoffs[\\/]/i.test(c.p)) continue;
-    if (isInside(CLAUDE_DIR, c.p)) continue; // Claude's own memory/config files: inventory only
-    let st;
-    try { st = fs.statSync(c.p); } catch { continue; }
-    if (!st.isFile()) continue;
-    if (st.size > 5 * 1024 * 1024) { docs.push({ rel, why: c.why, note: `[not included: ${H.formatSize(st.size)} is over the 5 MB limit]` }); continue; }
-    const buf = fs.readFileSync(c.p);
-    if (buf.includes(0)) continue;
-    const text = buf.toString("utf8").replace(/^\uFEFF/, "");
+    // Same gate as the full export: regular files inside the project only, no links, no
+    // network paths, no credential-like names, nothing from Claude's own config folder.
+    const r = H.readProjectFile(c.p, cwd);
+    if (!r) continue;
+    if (r.note) { if (c.why !== "project status / documentation") docs.push({ rel, why: c.why, note: r.note }); continue; }
+    const text = r.content;
     const h = hash(norm(text));
     if (reportHashes.has(h)) { docs.push({ rel, why: c.why, note: `[identical to a report of ${reportHashes.get(h)} — see SUBAGENT REPORTS]` }); continue; }
     if (docHashes.has(h)) { docs.push({ rel, why: c.why, note: `[identical to ${docHashes.get(h)} above]` }); continue; }
@@ -310,43 +321,46 @@ function buildClean(o) {
   const out = [
     "CLAUDE CODE HANDOFF — CLEAN",
     `Mode:        ${o.all ? "entire session, clean (/handoff clean all)" : "latest task, clean (/handoff clean)"}`,
-    `Project:     ${o.project}`,
-    `Directory:   ${cwd}`,
-    `Session:     ${o.sessionId}${meta.title ? "  (" + meta.title + ")" : ""}`,
-    `Range:       ${o.startTs || "?"}  ->  ${o.endTs || "?"}`,
+    `Project:     ${(H.oneLine || String)(o.project)}`,
+    `Directory:   ${(H.oneLine || String)(cwd)}`,
+    `Session:     ${(H.oneLine || String)(o.sessionId + (meta.title ? "  (" + meta.title + ")" : ""))}`,
+    `Range:       ${(H.oneLine || String)(o.startTs || "?")}  ->  ${(H.oneLine || String)(o.endTs || "?")}`,
     `Exported:    ${new Date().toISOString()}`,
-    `Transcript:  ${o.transcriptPath}`,
-    meta.models.length ? `Models:      ${meta.models.join(", ")}` : null,
-    meta.versions.length ? `Claude Code: ${meta.versions.join(", ")}${meta.entrypoint ? "  (" + meta.entrypoint + ")" : ""}` : null,
-    meta.branch ? `Git branch:  ${meta.branch}` : null,
+    `Transcript:  ${(H.oneLine || String)(o.transcriptPath)}`,
+    meta.models.length ? (H.oneLine || String)(`Models:      ${meta.models.join(", ")}`) : null,
+    meta.versions.length ? (H.oneLine || String)(`Claude Code: ${meta.versions.join(", ")}${meta.entrypoint ? "  (" + meta.entrypoint + ")" : ""}`) : null,
+    meta.branch ? (H.oneLine || String)(`Git branch:  ${meta.branch}`) : null,
     `Contents:    ${prompts} user prompt(s), ${assistantMsgs} assistant message(s), ${agents.length} subagent(s), ${reportsTotal} unique subagent report(s)` +
       (duplicateCount ? `, ${duplicateCount} duplicate report cop${duplicateCount === 1 ? "y" : "ies"} omitted` : "") +
       `, ${inventory.files.length} file(s) in inventory, ${docs.length} file(s) with contents` + (compactions ? `, ${compactions} compaction summar${compactions === 1 ? "y" : "ies"} omitted` : ""),
     "Notes:       Verbatim, chronological text; nothing is summarised. Left out: tool calls and",
-    "             results (except final subagent reports), code versions, terminal output, diffs,",
+    "             results (except final subagent reports), code versions, tool terminal output, diffs,",
     "             subagent working transcripts, compaction summaries, harness bookkeeping and",
-    "             private reasoning. Credential-like values are replaced with [REDACTED].",
+    "             private reasoning. Credential-like values are replaced with [REDACTED]",
+    "             (pattern-based: not every secret can be recognised). Your own ! shell commands",
+    "             and their output are kept.",
+    H.markerNote ? H.markerNote() : null,
     "",
     H.bar("="),
-    "CONVERSATION",
+    "CONVERSATION" + T,
     H.bar("="),
   ].filter((x) => x !== null);
   out.push(...conv);
 
-  out.push("", "", H.bar("="), `SUBAGENT REPORTS (${agents.length} subagent(s), verbatim, exact duplicates removed)`, H.bar("="));
+  out.push("", "", H.bar("="), `SUBAGENT REPORTS (${agents.length} subagent(s), verbatim, exact duplicates removed)${T}`, H.bar("="));
   if (agents.length) out.push(...sub);
   else out.push("", "(no subagents in this range)");
 
-  out.push("", "", H.bar("="), "FILE INVENTORY (from Write/Edit/NotebookEdit calls, literal delete commands and the disk at export time)", H.bar("="));
+  out.push("", "", H.bar("="), "FILE INVENTORY (from Write/Edit/NotebookEdit calls, literal delete commands and the disk at export time)" + T, H.bar("="));
   if (inventory.files.length) {
     for (const f of inventory.files) out.push(`${f.status.padEnd(26)}${relTo(cwd, f.path)}${f.detail ? "   (" + f.detail + ")" : ""}`);
   } else out.push("(no file changes recorded)");
 
   if (docs.length) {
-    out.push("", "", H.bar("="), "REPORT, STATUS AND DOCUMENTATION FILES (current contents)", H.bar("="));
-    for (const d of docs) out.push("", H.bar("-"), `FILE: ${d.rel}   [${d.why}]`, H.bar("-"), d.note || d.text.replace(/\s+$/, ""));
+    out.push("", "", H.bar("="), "REPORT, STATUS AND DOCUMENTATION FILES (current contents)" + T, H.bar("="));
+    for (const d of docs) out.push("", H.bar("-"), (H.oneLine || String)(`FILE: ${d.rel}   [${d.why}]`) + T, H.bar("-"), d.note || d.text.replace(/\s+$/, ""));
   }
-  out.push("", H.bar("="), "END OF HANDOFF", "");
+  out.push("", H.bar("="), "END OF HANDOFF" + T, "");
   return out.join("\n");
 
   function H_first(list) { for (const e of list) if (e.timestamp) return e.timestamp; return null; }
@@ -360,34 +374,48 @@ function buildClean(o) {
 // <agent-message from="id"> ... </agent-message>; the report follows the harness frame,
 // every line indented by two spaces.
 function parseAgentMessages(t) {
-  const out = [];
-  if (!t || t.indexOf("<agent-message") < 0) return out;
-  const re = /<agent-message from="([^"]+)"[^>]*>([\s\S]*?)(?:<\/agent-message>|$)/g;
-  let m;
-  while ((m = re.exec(t))) {
-    let body = m[2];
-    const k = body.indexOf("The report follows:");
-    if (k >= 0) {
-      body = body.slice(body.indexOf("\n", k) + 1).replace(/^  /gm, "");
-    }
-    out.push({ from: m[1], body: body.replace(/^\s*\n|\s+$/g, "") });
-  }
-  return out;
+  // One message per entry, at the start of the text (optionally after Claude Code's
+  // "Another Claude session sent a message:" line). Its report runs to the last closing tag,
+  // so a report that quotes either tag is kept whole, and tags inside it are never parsed.
+  if (!t) return [];
+  const m = /^\s*(?:Another Claude session sent a message:\s*)?<agent-message from="([\w.:@-]{1,200})"[^>\n]{0,500}>/.exec(t.slice(0, 1200));
+  if (!m) return [];
+  const start = m.index + m[0].length;
+  const close = t.lastIndexOf("</agent-message>");
+  let body = t.slice(start, close >= start ? close : t.length);
+  const k = body.indexOf("The report follows:");
+  if (k >= 0) body = body.slice(body.indexOf("\n", k) + 1).replace(/^  /gm, "");
+  return [{ from: m[1], body: body.replace(/^[ \t]*\n/, "").trimEnd() }];
+}
+
+function fromHarness(origin, meta) {
+  return meta === true || !!(origin && origin.kind && origin.kind !== "human");
 }
 
 function parseTaskNotifications(t) {
-  const out = [];
-  if (!t || t.indexOf("<task-notification") < 0) return out;
-  const re = /<task-notification>([\s\S]*?)<\/task-notification>/g;
-  let m;
-  const tag = (s, name) => {
-    const r = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(s);
-    return r ? r[1].trim() : undefined;
+  // One notification per entry, at the start of the text. Its fields are read only from the
+  // part before <result>; the result (the subagent's own text, up to the last </result>) is
+  // opaque, so tags quoted inside it cannot add or replace a notification.
+  if (!t) return [];
+  const s = t.trimStart();
+  const OPEN = "<task-notification>", CLOSE = "</task-notification>";
+  if (!s.startsWith(OPEN)) return [];
+  const close = s.lastIndexOf(CLOSE);
+  const inner = s.slice(OPEN.length, close > 0 ? close : s.length);
+  const r = inner.indexOf("<result>");
+  const header = r >= 0 ? inner.slice(0, r) : inner;
+  const tag = (name) => {
+    const a = header.indexOf(`<${name}>`);
+    if (a < 0) return undefined;
+    const b = header.indexOf(`</${name}>`, a);
+    return b < 0 ? undefined : header.slice(a + name.length + 2, b).trim();
   };
-  while ((m = re.exec(t))) {
-    out.push({ taskId: tag(m[1], "task-id"), toolUseId: tag(m[1], "tool-use-id"), status: tag(m[1], "status"), summary: tag(m[1], "summary"), result: tag(m[1], "result") });
+  let result;
+  if (r >= 0) {
+    const e = inner.lastIndexOf("</result>");
+    result = inner.slice(r + 8, e > r ? e : inner.length).trim();
   }
-  return out;
+  return [{ taskId: tag("task-id"), toolUseId: tag("tool-use-id"), status: tag("status"), summary: tag("summary"), result }];
 }
 
 // Comparison key. Besides whitespace, it undoes the one fixed rewrite the harness applies to
@@ -396,14 +424,13 @@ function norm(s) {
   return String(s)
     .replace(/^\s*\[harness:[^\]\n]*\]\s*/, "")
     .replace(/<\\/g, "<")
-    .replace(/\r\n/g, "\n").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+    .split(/\r?\n|\r/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
 }
 function hash(s) {
   return crypto.createHash("sha256").update(s).digest("hex");
-}
-function isInside(dir, p) {
-  const r = path.relative(dir, p);
-  return !!r && !r.startsWith("..") && !path.isAbsolute(r);
 }
 function relTo(cwd, p) {
   const r = path.relative(cwd || "", p);
@@ -428,8 +455,9 @@ function sessionMeta(entries, slice) {
 // ---------------------------------------------------------------------------------------
 
 const DELETE_CMD_RE = [
-  /(?:^|[;&|]\s*|\n\s*)rm\s+((?:-[A-Za-z]+\s+)*)((?:"[^"]+"|'[^']+'|[^\s;&|]+)(?:\s+(?:"[^"]+"|'[^']+'|[^\s;&|-][^\s;&|]*))*)/g,
-  /(?:^|[;|]\s*|\n\s*)(?:Remove-Item|del|erase|ri)\s+(?:-(?:LiteralPath|Path)\s+)?("[^"]+"|'[^']+'|[^\s;|]+)/gi,
+  // One command line at a time ([ \t], never \s across lines), so parsing stays linear.
+  /(?:^|[;&|][ \t]*|\n[ \t]*)rm[ \t]+((?:-[A-Za-z]+[ \t]+)*)((?:"[^"\n]+"|'[^'\n]+'|[^\s;&|]+)(?:[ \t]+(?:"[^"\n]+"|'[^'\n]+'|[^\s;&|-][^\s;&|]*))*)/g,
+  /(?:^|[;|][ \t]*|\n[ \t]*)(?:Remove-Item|del|erase|ri)[ \t]+(?:-(?:LiteralPath|Path)[ \t]+)?("[^"\n]+"|'[^'\n]+'|[^\s;|]+)/gi,
 ];
 
 function deleteTargets(cmd, cwd) {
@@ -446,6 +474,8 @@ function deleteTargets(cmd, cwd) {
         // Not a literal path: globs, variables, ~ home expansion, subexpressions. A "~" inside
         // a path is fine (Windows 8.3 short names such as C:\PROGRA~1\).
         if (/[*?$`%]|^~|^\(|^@/.test(a)) continue;
+        // Network/device paths (\\host\share, //host/x, \\.\pipe\x) are never looked up.
+        if (NETWORK_PATH_RE.test(a)) continue;
         if (/^\/[a-z]\//i.test(a)) a = a[1] + ":" + a.slice(2); // Git Bash /e/x -> e:/x
         out.push({ p: path.resolve(cwd || ".", a), absolute: /^([a-z]:[\\/]|\\\\|\/)/i.test(a) });
       }
@@ -454,10 +484,17 @@ function deleteTargets(cmd, cwd) {
   return out;
 }
 
+// Same rule as handoff.js isNetworkPath (kept here so deleteTargets works on its own).
+const NETWORK_PATH_RE = /^(?:\\\\|\/\/|\\\/|\/\\|\/(?:net|Network|afs)(?:[\\/]|$))/i;
+
 function fileInventory(slice, agents, loadAgent, cwd) {
   const byPath = new Map();
+  const isNet = (p) => NETWORK_PATH_RE.test(String(p).trim());
+  const root = path.resolve(cwd || ".");
+  const inProject = (p) => { const r = path.relative(root, p); return !!r && !r.startsWith("..") && !path.isAbsolute(r); };
   const touch = (p, ev, actor) => {
-    const key = path.resolve(p);
+    if (typeof p !== "string" || !p) return;
+    const key = isNet(p) ? p : path.resolve(cwd || ".", p);
     if (!byPath.has(key.toLowerCase())) byPath.set(key.toLowerCase(), { path: key, created: false, modified: 0, deleteCmd: false, actors: new Set() });
     const f = byPath.get(key.toLowerCase());
     if (ev === "create") f.created = true;
@@ -494,6 +531,14 @@ function fileInventory(slice, agents, loadAgent, cwd) {
 
   const files = [];
   for (const f of byPath.values()) {
+    if (isNet(f.path)) { // never looked up on disk
+      files.push({ path: f.path, status: "network path", detail: `not checked, by ${[...f.actors].join(", ")}` });
+      continue;
+    }
+    if (f.deleteCmd && !f.created && !f.modified && !inProject(f.path)) { // a delete command naming a path elsewhere: never looked up
+      files.push({ path: f.path, status: "delete command, outside project", detail: `not checked, by ${[...f.actors].join(", ")}` });
+      continue;
+    }
     const exists = fs.existsSync(f.path);
     let status;
     if (!exists && f.deleteCmd) status = f.created ? "created, then deleted" : "deleted";
@@ -505,7 +550,7 @@ function fileInventory(slice, agents, loadAgent, cwd) {
     const detail = [f.modified ? `${f.modified} edit${f.modified === 1 ? "" : "s"}` : null, `by ${[...f.actors].join(", ")}`].filter(Boolean).join(", ");
     files.push({ path: f.path, status, detail });
   }
-  const order = { created: 0, "created, then deleted": 1, modified: 2, deleted: 3, "missing at export time": 4 };
+  const order = { created: 0, "created, then deleted": 1, modified: 2, deleted: 3, "missing at export time": 4, "delete command, outside project": 5, "network path": 6 };
   files.sort((a, b) => order[a.status] - order[b.status] || a.path.localeCompare(b.path));
   return { files };
 }

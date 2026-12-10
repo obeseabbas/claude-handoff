@@ -38,7 +38,7 @@ const check = (name, fn) => {
     fail++;
   }
 };
-const isOurs = (h) => /hooks\/handoff\/handoff\.js/.test(String(h.command).replace(/\\/g, "/"));
+const isOurs = (h) => /hooks\/handoff\/handoff\.js/.test([h.command, ...(h.args || [])].join(" ").replace(/\\/g, "/"));
 const ours = (s, ev) => (s.hooks[ev] || []).flatMap((g) => g.hooks || []).filter(isOurs);
 
 run();
