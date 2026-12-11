@@ -77,7 +77,7 @@ async function watchProcess(child, graceMs = 2500) {
   const gone = new Promise((r) => child.on("close", () => { exited = true; r(); }));
   const all = new Set();
   let ids = new Set([child.pid]);
-  const tree = (async () => { while (!exited) { ids = await descendants(child.pid); } })();
+  const tree = (async () => { while (!exited) { ids = await descendants(child.pid); await new Promise((r) => setTimeout(r, 50)); } })();
   const poll = (async () => {
     let until = Infinity;
     while (Date.now() < until) {
