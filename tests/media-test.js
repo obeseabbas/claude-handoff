@@ -484,6 +484,10 @@ check("pdf: no browser falls back to HTML and says so", () => {
   assert.ok(fs.existsSync(recent), "recent temporary folder kept");
   const staleLeft = fs.existsSync(stale);
   if (canAge && staleLeft) {
+    try {
+      const st = fs.lstatSync(stale);
+      console.log("INFO  stale lstat: dir=" + st.isDirectory() + " link=" + st.isSymbolicLink() + " uid=" + st.uid + " age_s=" + Math.round((Date.now() - st.mtimeMs) / 1000) + " getuid=" + typeof process.getuid + " listed=" + fs.readdirSync(s.tmp).join(","));
+    } catch (e) { console.log("INFO  stale lstat failed: " + e.code); }
     let left = "?", err = "";
     try { left = JSON.stringify(fs.readdirSync(stale)); } catch (e) { left = e.code; }
     try { fs.rmSync(stale, { recursive: true, force: true }); err = "removed by the test process"; } catch (e) { err = e.code + " " + e.message; }
