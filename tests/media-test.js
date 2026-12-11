@@ -475,8 +475,11 @@ check("pdf: no browser falls back to HTML and says so", () => {
   const stale = path.join(s.tmp, "handoff-html-Ab12Cd"), recent = path.join(s.tmp, "handoff-pdf-Xy34Zw");
   for (const d of [stale, recent]) { fs.mkdirSync(d); fs.writeFileSync(path.join(d, "export.html"), "x"); }
   const old = new Date(Date.now() - 3600000);
+  // NTFS can apply a folder's pending write time after it was set: set it, wait, set it again.
   fs.utimesSync(stale, old, old);
-  const canAge = fs.statSync(stale).mtimeMs < Date.now() - 1800000; // some Node versions cannot set a folder's time on Windows
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+  fs.utimesSync(stale, old, old);
+  const canAge = fs.statSync(stale).mtimeMs < Date.now() - 1800000;
   const r = run(s, "/handoff pdf", { env: withoutVars(env, []), trap: true });
   assert.ok(fs.existsSync(recent), "recent temporary folder kept");
   const staleLeft = fs.existsSync(stale);
