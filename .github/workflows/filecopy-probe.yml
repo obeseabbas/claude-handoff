@@ -1,0 +1,35 @@
+name: filecopy-probe
+
+# Investigation only: copies a file to the runner's clipboard and pastes it into real browsers.
+on:
+  push:
+    branches: [feature/file-copy]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Probe (Linux, X11 virtual display)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xclip xvfb
+          xvfb-run -a node tests/filecopy-probe.js
+      - name: Probe (Windows, macOS)
+        if: runner.os != 'Linux'
+        run: node tests/filecopy-probe.js
