@@ -188,7 +188,8 @@ for (const [name, r] of [["clean", clean], ["clean all", cleanAll]]) {
   check(`${name}: report file identical to a report is not repeated`, /notes[\\/]agent3\.md.*\n-+\n\[identical to a report of agent a3333333333333333/.test(t));
   for (const m of ["RAW-TERMINAL-MARKER", "SOURCE-CODE-MARKER", "DIFF-MARKER", "PRIVATE-REASONING-MARKER", "COMPACTION-SUMMARY-MARKER", "SUBAGENT-PROGRESS-MARKER", "INVESTIGATION-PROMPT-MARKER", "TOOL CALL", "TOOL RESULT", "toolu_s"])
     check(`${name}: excludes ${m}`, !t.includes(m));
-  check(`${name}: passwords redacted (letters-only and digits-only)`, !/hunter|4821/.test(t) && t.includes("password: [REDACTED]"));
+  // The random per-export marker tag is hex and can itself contain 4821: it is masked first.
+  check(`${name}: passwords redacted (letters-only and digits-only)`, !/hunter|4821/.test(t.replace(/#[0-9a-f]{8}\b/g, "")) && t.includes("password: [REDACTED]"));
 }
 {
   const { deleteTargets } = require(path.join(__dirname, "..", "src", "clean.js"));
