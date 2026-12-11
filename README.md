@@ -39,10 +39,10 @@ There are three ways to install, from most convenient to most careful:
 npx github:obeseabbas/claude-handoff
 ```
 
-**2. Immutable: a release's full commit SHA.** A tag or branch can be moved; a full commit SHA always names the same code. Each release page lists its SHA and the exact command. For 1.2.0:
+**2. Immutable: a release's full commit SHA.** A tag or branch can be moved; a full commit SHA always names the same code. Each release page lists its SHA and the exact command. For 1.3.0:
 
 ```sh
-npx github:obeseabbas/claude-handoff#aee32ada665f9ec815747f5348607da8a3080fe9
+npx github:obeseabbas/claude-handoff#c580f446dae2fd9b250177edb5874aa432fdbc7a
 ```
 
 **3. Inspect before you install.** Download, read and check the source, then run the installer yourself. See [Inspecting before you install](#inspecting-before-you-install).
