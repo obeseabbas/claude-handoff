@@ -7,7 +7,7 @@
   - Clean mode keeps your images, images Claude sent you, final visual deliverables and the screenshots behind Claude's replies, and reports how many intermediate images it left out.
   - Every image is fully validated (PNG, JPEG, GIF, WebP) and stripped of metadata; size, dimension, count, total and time limits apply.
   - HTML: self-contained, no scripts or external resources, all text escaped, a strict Content Security Policy, print layout with page numbers.
-  - PDF: printed by Edge, Chrome, Chromium or Brave from its standard install location, headless, with a temporary empty profile and networking disabled. Without a browser, the HTML is saved instead.
+  - PDF: printed by Google Chrome or Chromium from its standard install location (Microsoft Edge only with `HANDOFF_PDF_ALLOW_EDGE=1`), headless, with a temporary empty profile, an allow-listed environment and the browser's network stack blocked. Without a browser, the HTML is saved instead.
   - Every multimedia export warns that images are not redacted.
 - **Memory:** transcripts are now read line by line and request bookkeeping records are skipped, so large sessions use far less memory (a synthetic 402 MB session: about 1.5 GB → 0.5 GB peak) in every mode.
 - The skill's argument hint is now `[clean] [all] [copy | html | pdf]`.

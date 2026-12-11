@@ -8,7 +8,7 @@ Everything here comes from synthetic sessions: no real transcript, project or pe
 | `sample-full.pdf`, `sample-full.html` | `/handoff all pdf` and `/handoff all html` of a synthetic weather-dashboard session |
 | `sample-clean.pdf`, `sample-clean.html` | `/handoff clean all pdf` and `/handoff clean all html` of the same session |
 | `sample-full.txt` | `/handoff all` (text) of the same session, for comparison |
-| `generate.js` | Rebuilds the weather-dashboard samples (`node examples/generate.js`; needs Edge, Chrome, Chromium or Brave) |
+| `generate.js` | Rebuilds the weather-dashboard samples (`node examples/generate.js`; needs Google Chrome or Chromium, or Edge with `HANDOFF_PDF_ALLOW_EDGE=1`) |
 
 The weather-dashboard session has a pasted wireframe, a loading screenshot (intermediate, so clean mode leaves it out), an error screenshot, the final dashboard, a mobile screenshot from a subagent, an architecture diagram sent from the scratchpad folder, a chart the session generated, Japanese, Arabic and emoji text, and a test API key that is redacted.
 

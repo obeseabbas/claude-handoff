@@ -127,6 +127,51 @@ check("review: frames outside the image are rejected (GIF, APNG)", () => {
   const ok = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), I.chunk("IHDR", ihdr), I.chunk("acTL", actl), I.chunk("fcTL", fctl), I.chunk("IDAT", require("zlib").deflateSync(raw)), I.chunk("IEND", Buffer.alloc(0))]);
   assert.ok(M.validateImage(ok).ok);
 });
+check("final review FR-3: JPEG extension segments, oversized Adobe segments and extra GIF loop data are removed", () => {
+  const seg = (m, p) => Buffer.concat([Buffer.from([0xff, m, (p.length + 2) >> 8, (p.length + 2) & 255]), p]);
+  const j = Buffer.concat([I.JPEG.subarray(0, 2), seg(0xf0, Buffer.from("HIDDEN-TEXT-IN-JPG0")), seg(0xc8, Buffer.from("HIDDEN-C8")), seg(0xee, Buffer.concat([Buffer.from("Adobe"), Buffer.alloc(7), Buffer.from("HIDDEN-ADOBE-TAIL")])), I.JPEG.subarray(2)]);
+  const v = M.validateImage(j);
+  assert.ok(v.ok, v.why);
+  for (const s of ["HIDDEN-TEXT-IN-JPG0", "HIDDEN-C8", "HIDDEN-ADOBE-TAIL"]) assert.ok(!v.data.includes(s), s);
+  assert.ok(v.removedMeta >= 3, "removed " + v.removedMeta);
+  assert.ok(M.validateImage(v.data).ok);
+  const loop = Buffer.concat([Buffer.from([0x21, 0xff, 11]), Buffer.from("NETSCAPE2.0"), Buffer.from([3, 1, 0, 0]), Buffer.from([20]), Buffer.from("HIDDEN-TEXT-IN-GIF!!"), Buffer.from([0])]);
+  const g = Buffer.concat([I.GIF.subarray(0, 19), loop, I.GIF.subarray(19)]);
+  const vg = M.validateImage(g);
+  assert.ok(vg.ok, vg.why);
+  assert.ok(!vg.data.includes("HIDDEN-TEXT-IN-GIF"), "extra loop sub-block removed");
+  assert.ok(vg.data.includes(Buffer.concat([Buffer.from("NETSCAPE2.0"), Buffer.from([3, 1, 0, 0, 0])])), "loop count kept");
+});
+check("final review FR-1/FR-6: Chrome or Chromium only; Edge only with HANDOFF_PDF_ALLOW_EDGE=1; never Brave", () => {
+  const b = M.findBrowser();
+  if (b.file) assert.ok(!/msedge|brave/i.test(b.file), b.file);
+  if (!WIN) return;
+  // Program Files (x86) alone: on Windows runners and PCs that is where Edge is.
+  const x86 = process.env["ProgramFiles(x86)"];
+  if (!x86 || !fs.existsSync(path.join(x86, "Microsoft", "Edge", "Application", "msedge.exe"))) return "skip: Edge is not installed in Program Files (x86)";
+  const only = { SystemDrive: process.env.SystemDrive, ProgramFiles: x86, "ProgramFiles(x86)": x86, ProgramW6432: x86 };
+  const off = M.findBrowser(only, "win32");
+  assert.ok(!off.file && /HANDOFF_PDF_ALLOW_EDGE=1/.test(off.why), JSON.stringify(off));
+  const on = M.findBrowser({ ...only, HANDOFF_PDF_ALLOW_EDGE: "1" }, "win32");
+  assert.ok(on.file && /msedge\.exe$/i.test(on.file), JSON.stringify(on));
+});
+check("final review FR-4: the browser gets an allow-listed environment only", () => {
+  const e = M.browserEnv({ PATH: "p", SystemRoot: "s", HOME: "h", LANG: "C", ANTHROPIC_API_KEY: "k", GITHUB_TOKEN: "t", AWS_SECRET_ACCESS_KEY: "a", NODE_OPTIONS: "--require x", TMP: "old" }, "W");
+  assert.deepStrictEqual(Object.keys(e).sort(), ["HOME", "LANG", "PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR"].sort());
+  assert.strictEqual(e.TMP, "W");
+  assert.ok(M.browserArgs("p", "o", "u").includes("--password-store=basic") && M.browserArgs("p", "o", "u").includes("--use-mock-keychain"));
+});
+check("final review FR-2: a folder named outside the project and the temporary folder is never resolved", () => {
+  const s = fresh();
+  const outside = path.join(ROOT, "no-such-folder-" + crypto.randomBytes(3).toString("hex"), "pic.png");
+  const calls = [];
+  const orig = fs.realpathSync.native;
+  fs.realpathSync.native = function (p, ...r) { calls.push(String(p)); return orig.call(this, p, ...r); };
+  let r;
+  try { r = H.readImageFile(outside, [s.proj, path.join(s.tmp, "scratch")]); } finally { fs.realpathSync.native = orig; }
+  assert.ok(r && /outside the project folder/.test(r.note), JSON.stringify(r));
+  assert.ok(!calls.some((c) => c.includes("no-such-folder")), "resolved: " + calls.join(", "));
+});
 check("review: JPEG thumbnails (JFIF and JFXX) and GIF plain text are removed", () => {
   const thumb = Buffer.alloc(3 * 4 * 4, 0x7a); // 4x4 RGB thumbnail
   const jfif = Buffer.concat([Buffer.from("JFIF\0", "latin1"), Buffer.from([1, 1, 0, 0, 1, 0, 1, 4, 4]), thumb]);
@@ -461,7 +506,7 @@ check("pdf: printed locally, searchable, with images and page numbers; temporary
   assert.ok(!/\/JavaScript|\/JS\b|\/Launch|\/EmbeddedFile|\/OpenAction|\/AA\b|\/URI\s*\(http/.test(s), "no active PDF content");
   assert.match(pdfRun.reason, /PDF printed with/);
   assert.match(pdfRun.reason, /images are not redacted/i);
-  assert.deepStrictEqual(fs.readdirSync(pdfSession.tmp), ["claude"], "nothing left in the temporary folder");
+  assert.deepStrictEqual(fs.readdirSync(pdfSession.tmp), ["claude"], "nothing left in the temporary folder: " + JSON.stringify(fs.readdirSync(pdfSession.tmp)));
 });
 check("pdf: clean pdf works too", () => {
   if (!browser.file) return "skip: no browser";
@@ -505,6 +550,7 @@ check("pdf: no browser falls back to HTML and says so", () => {
 // all; the same page printed without the two network flags must reach it (so the check
 // works). The flags also cover the browser's own background requests: they need a host name
 // or the proxy, and both are unresolvable.
+const { watchProcess } = require("./fixtures/netwatch");
 async function listenerHits(htmlText, { realFlags }) {
   const hits = [];
   const srv = net.createServer((c) => { c.once("data", (d) => hits.push(d.toString("latin1").split("\r\n")[0])); c.on("error", () => {}); setTimeout(() => c.destroy(), 50); });
@@ -516,17 +562,17 @@ async function listenerHits(htmlText, { realFlags }) {
   fs.writeFileSync(src, htmlText);
   let args = M.browserArgs(path.join(work, "profile"), path.join(work, "out.pdf"), require("url").pathToFileURL(src).href);
   if (!realFlags) args = args.filter((a) => !/^--(?:proxy-server|proxy-bypass-list|host-resolver-rules)=/.test(a));
-  await new Promise((res) => {
-    const p = spawn(browser.file, args, { stdio: "ignore", windowsHide: true });
-    const t = setTimeout(() => p.kill("SIGKILL"), 60000);
-    p.on("exit", () => { clearTimeout(t); res(); });
-    p.on("error", () => { clearTimeout(t); res(); });
-  });
+  // Same environment as a real export (allow-listed, temporary files in the work folder).
+  const p = spawn(browser.file, args, { stdio: "ignore", windowsHide: true, env: M.browserEnv(process.env, work) });
+  const t = setTimeout(() => p.kill("SIGKILL"), 60000);
+  p.on("error", () => {});
+  const os_ = await watchProcess(p);
+  clearTimeout(t);
   await new Promise((res) => setTimeout(res, 500));
   srv.close();
   const ok = fs.existsSync(path.join(work, "out.pdf"));
   try { fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
-  return { hits, ok };
+  return { hits, ok, remotes: os_.remotes, osSupported: os_.supported };
 }
 const PROBE = '<!DOCTYPE html><p>probe</p><img src="http://127.0.0.1:PORT/a.png"><img src="http://localhost:PORT/b.png">';
 check("pdf: the browser makes no network connection (control without the flags does)", async () => {
@@ -540,6 +586,13 @@ check("pdf: the browser makes no network connection (control without the flags d
   const exp = await listenerHits(html, { realFlags: true });
   assert.ok(exp.ok, "export printed");
   assert.deepStrictEqual(exp.hits, []);
+  // OS level: any TCP connection the browser or its child processes open, to any host, by
+  // any route (its own network stack or the operating system's).
+  console.log("INFO  OS-level connection watch: " + (exp.osSupported ? "on" : "not available here") + "; non-loopback endpoints: " + JSON.stringify([...probe.remotes, ...exp.remotes]));
+  if (exp.osSupported) {
+    assert.deepStrictEqual(probe.remotes, [], "probe: remote connections " + probe.remotes.join(", "));
+    assert.deepStrictEqual(exp.remotes, [], "export: remote connections " + exp.remotes.join(", "));
+  }
 });
 
 Promise.all(pending).then(() => {

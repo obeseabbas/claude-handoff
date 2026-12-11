@@ -797,6 +797,22 @@ function readImageFile(p, roots) {
   return readFileUnder(p, roots, { maxBytes: 20 * 1024 * 1024, outside: "[not included: outside the project folder and this session's scratchpad folder]" });
 }
 
+// The temporary folder as configured and as resolved (short or long name, /var or /private/var).
+let TEMP_ALIASES = null;
+function underTempAlias(abs) {
+  if (!TEMP_ALIASES) {
+    const t = os.tmpdir();
+    const set = new Set([path.resolve(t)]);
+    try { set.add(fs.realpathSync.native(t)); } catch {}
+    for (const a of [...set]) {
+      if (a.startsWith("/private/var/")) set.add(a.slice(8));
+      else if (a.startsWith("/var/")) set.add("/private" + a);
+    }
+    TEMP_ALIASES = [...set];
+  }
+  return TEMP_ALIASES.some((d) => isInsideDir(d, abs));
+}
+
 // Returns { buf }, { note } or null. The file must be a regular file inside one of roots
 // (the first root resolves relative paths), with every check below.
 function readFileUnder(p, roots, { maxBytes, outside }) {
@@ -806,10 +822,12 @@ function readFileUnder(p, roots, { maxBytes, outside }) {
   if (isNetworkPath(abs)) return { note: "[not included: network or device path — not accessed]" };
   const resolved = roots.map((r) => path.resolve(r || "."));
   let root = resolved.find((r) => isInsideDir(r, abs));
-  if (!root && resolved.length > 1) {
+  if (!root && resolved.length > 1 && underTempAlias(abs)) {
     // The same folder can be written differently (a Windows 8.3 short name such as RUNNER~1,
     // or macOS /var for /private/var). Only the containing folder is resolved; the file name
-    // itself is not, so every check below still applies to it.
+    // itself is not, so every check below still applies to it. Only a path inside the
+    // temporary folder (where the scratchpad is) is resolved this way: a folder named
+    // anywhere else in the transcript is never touched.
     try {
       const dir = fs.realpathSync.native(path.dirname(abs));
       for (const r of resolved) {

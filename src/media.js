@@ -12,7 +12,8 @@
 //
 // PDF: the HTML is printed by an already-installed Chromium-based browser, found only at fixed
 // system paths, run headless with a new empty profile, extensions off and all network traffic
-// sent to a closed local port. Its sandbox is never disabled.
+// made through its network stack sent to a closed local port (Microsoft Edge only on request).
+// Its sandbox is never disabled.
 "use strict";
 
 const fs = require("fs");
@@ -115,6 +116,7 @@ function validatePng(buf) {
 // and the EXIF orientation (rewritten as a minimal EXIF block). Removed: all other EXIF/XMP
 // and APPn segments, comments, and anything after EOI.
 const SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
+const JPEG_DECODE = new Set([0xc4, 0xcc, 0xdb, 0xdd, 0xda]); // DHT, DAC, DQT, DRI, SOS
 function exifOrientation(seg) {
   // seg = APP1 payload starting with "Exif\0\0"
   const t = seg.subarray(6);
@@ -190,6 +192,10 @@ function validateJpeg(buf) {
       else if (m === 0xee) keepSeg = id.startsWith("Adobe");
       else keepSeg = false;
     } else if (m === 0xfe) keepSeg = false; // comment
+    // Anything else is kept only if it is needed to decode the image (frame headers, tables,
+    // restart interval, scans); extension and reserved segments are removed.
+    else keepSeg = SOF.has(m) || JPEG_DECODE.has(m);
+    if (m === 0xee && keepSeg && len !== 14) keepSeg = false; // Adobe APP14 has a fixed size
     if (keepSeg) keep.push(seg); else removed++;
     off += 2 + len;
     if (m === 0xda) {
@@ -241,7 +247,17 @@ function validateGif(buf) {
       const label = buf[off + 1];
       const next = subBlocks(off + 2);
       let k = label === 0xf9; // graphic control; plain text (0x01) can hide text, so it is removed
-      if (label === 0xff && buf[off + 2] === 11) k = /^(NETSCAPE2\.0|ANIMEXTS1\.0)$/.test(buf.toString("latin1", off + 3, off + 14));
+      if (label === 0xff && buf[off + 2] === 11 && /^(NETSCAPE2\.0|ANIMEXTS1\.0)$/.test(buf.toString("latin1", off + 3, off + 14))) {
+        // Looping extension: rebuilt with only its loop count, so extra sub-blocks cannot carry data.
+        const p = off + 14;
+        if (p + 4 <= next && buf[p] === 3 && buf[p + 1] === 1) {
+          const loop = Buffer.concat([buf.subarray(off, off + 14), Buffer.from([3, 1, buf[p + 2], buf[p + 3], 0])]);
+          keep.push(loop);
+          if (!loop.equals(buf.subarray(off, next))) removed++;
+        } else removed++;
+        off = next;
+        continue;
+      }
       if (k) keep.push(buf.subarray(off, next)); else removed++;
       off = next;
     } else if (b === 0x2c) {
@@ -842,25 +858,30 @@ function formatKB(n) {
 // PDF through an installed Chromium-based browser
 // ---------------------------------------------------------------------------------------
 
-const POSIX_BROWSER_DIRS = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/google/chrome", "/opt/microsoft/msedge", "/opt/brave.com/brave", "/run/current-system/sw/bin"];
-const POSIX_BROWSERS = ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge-stable", "microsoft-edge", "brave-browser"];
+// Google Chrome and Chromium. Microsoft Edge only when HANDOFF_PDF_ALLOW_EDGE=1: on Windows its
+// built-in Microsoft account sign-in connects to Microsoft through the operating system's
+// networking, which the flags below cannot block (seen while printing; review FR-1). Brave is
+// not used: headless printing did not finish in testing.
+const EDGE_NOTE = "Microsoft Edge is used only with HANDOFF_PDF_ALLOW_EDGE=1, because its built-in Microsoft account sign-in can connect to Microsoft while it prints";
+const POSIX_BROWSER_DIRS = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/google/chrome", "/opt/microsoft/msedge", "/run/current-system/sw/bin"];
+const POSIX_BROWSERS = ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser"];
+const POSIX_EDGE = ["microsoft-edge-stable", "microsoft-edge"];
 const MAC_BROWSERS = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
   "/Applications/Chromium.app/Contents/MacOS/Chromium",
-  "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
 ];
+const MAC_EDGE = ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"];
 const WIN_BROWSERS = [
-  ["Microsoft", "Edge", "Application", "msedge.exe"],
   ["Google", "Chrome", "Application", "chrome.exe"],
   ["Chromium", "Application", "chrome.exe"],
-  ["BraveSoftware", "Brave-Browser", "Application", "brave.exe"],
 ];
+const WIN_EDGE = [["Microsoft", "Edge", "Application", "msedge.exe"]];
 
 // The browser to print with, or { why }. Only fixed install locations are considered (never
 // PATH, the project folder or a per-user install folder), and the program must be a regular
 // file that is not writable by other accounts.
 function findBrowser(env = process.env, platform = process.platform) {
+  const allowEdge = env.HANDOFF_PDF_ALLOW_EDGE === "1";
   if (platform === "win32") {
     // Only "Program Files" and "Program Files (x86)" on the system drive: an environment value
     // pointing anywhere else (such as a project folder) is ignored. Unlike on macOS and Linux,
@@ -868,16 +889,21 @@ function findBrowser(env = process.env, platform = process.platform) {
     // administrators on a standard Windows installation.
     const sysDrive = /^[A-Za-z]:$/.test(env.SystemDrive || "") ? env.SystemDrive : "C:";
     const roots = [env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramW6432].filter((r) => typeof r === "string" && /^[A-Za-z]:\\Program Files(?: \(x86\))?\\?$/i.test(r) && r.slice(0, 2).toLowerCase() === sysDrive.toLowerCase()).map((r) => r.replace(/\\$/, ""));
-    for (const parts of WIN_BROWSERS) for (const r of [...new Set(roots)]) {
-      const file = path.win32.join(r, ...parts);
-      try {
-        const st = fs.lstatSync(file);
-        if (!st.isFile() || st.isSymbolicLink()) continue;
-        if (keyOf(fs.realpathSync.native(file)) !== keyOf(file)) continue; // no junctions or links
-        return { file, name: parts[parts.length - 1] };
-      } catch {}
-    }
-    return { why: "no Microsoft Edge, Google Chrome, Chromium or Brave was found in Program Files" };
+    const winFind = (list) => {
+      for (const parts of list) for (const r of [...new Set(roots)]) {
+        const file = path.win32.join(r, ...parts);
+        try {
+          const st = fs.lstatSync(file);
+          if (!st.isFile() || st.isSymbolicLink()) continue;
+          if (keyOf(fs.realpathSync.native(file)) !== keyOf(file)) continue; // no junctions or links
+          return { file, name: parts[parts.length - 1] };
+        } catch {}
+      }
+      return null;
+    };
+    const found = winFind(WIN_BROWSERS) || (allowEdge ? winFind(WIN_EDGE) : null);
+    if (found) return found;
+    return { why: winFind(WIN_EDGE) ? `no Google Chrome or Chromium was found in Program Files, and ${EDGE_NOTE}` : "no Google Chrome or Chromium was found in Program Files" };
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : -1;
   const trusted = (file, mustBeIn) => {
@@ -888,38 +914,56 @@ function findBrowser(env = process.env, platform = process.platform) {
       const st = fs.statSync(real);
       if (!st.isFile() || (st.mode & 0o022) || !(st.mode & 0o111)) return null;
       if (st.uid !== 0 && !(platform === "darwin" && st.uid === uid)) return null;
+      // Linux: every folder above it must also be root-owned and not writable by others
+      // (sticky folders aside), so the program cannot be swapped after this check.
+      if (platform !== "darwin") {
+        for (let d = path.dirname(real); ; d = path.dirname(d)) {
+          const ds = fs.statSync(d);
+          if (ds.uid !== 0 || ((ds.mode & 0o022) && !(ds.mode & 0o1000))) return null;
+          if (d === path.dirname(d)) break;
+        }
+      }
       return real;
     } catch { return null; }
   };
   if (platform === "darwin") {
-    for (const f of MAC_BROWSERS) { const r = trusted(f, f.slice(0, f.indexOf(".app/") + 5)); if (r) return { file: r, name: path.basename(f) }; }
-    return { why: "no Google Chrome, Microsoft Edge, Chromium or Brave was found in /Applications" };
+    const macFind = (list) => { for (const f of list) { const r = trusted(f, f.slice(0, f.indexOf(".app/") + 5)); if (r) return { file: r, name: path.basename(f) }; } return null; };
+    const found = macFind(MAC_BROWSERS) || (allowEdge ? macFind(MAC_EDGE) : null);
+    if (found) return found;
+    return { why: macFind(MAC_EDGE) ? `no Google Chrome or Chromium was found in /Applications, and ${EDGE_NOTE}` : "no Google Chrome or Chromium was found in /Applications" };
   }
-  for (const name of POSIX_BROWSERS) for (const d of POSIX_BROWSER_DIRS) {
-    const r = trusted(path.join(d, name));
-    if (r) return { file: r, name };
-  }
-  return { why: `no trusted Chrome, Chromium, Edge or Brave was found in ${POSIX_BROWSER_DIRS.join(", ")} (snap and Flatpak browsers are not used)` };
+  const posixFind = (list) => { for (const name of list) for (const d of POSIX_BROWSER_DIRS) { const r = trusted(path.join(d, name)); if (r) return { file: r, name }; } return null; };
+  const found = posixFind(POSIX_BROWSERS) || (allowEdge ? posixFind(POSIX_EDGE) : null);
+  if (found) return found;
+  return { why: `no trusted Google Chrome or Chromium was found in ${POSIX_BROWSER_DIRS.join(", ")} (snap and Flatpak browsers are not used)${posixFind(POSIX_EDGE) ? "; " + EDGE_NOTE : ""}` };
 }
 
 // Arguments: headless, a new empty profile, no extensions, no first-run or background
-// services. Network: every request must go through a proxy (loopback included), and every
-// host name and address, the proxy's own included, is mapped to "not found", so each request
-// fails before a connection is made. (Some browsers still try background requests to their
-// vendor's services despite the flags above; those fail the same way.) The browser's sandbox
-// is left on.
+// services, no system keychain. Network: every request made through the browser's network
+// stack must go through a proxy (loopback included), and every host name and address, the
+// proxy's own included, is mapped to "not found", so each such request fails before a
+// connection is made. Parts of a browser that use the operating system's networking are not
+// covered (hence no Edge by default, see above). The browser's sandbox is left on.
 function browserArgs(profile, out, url) {
   return [
     "--headless", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${profile}`,
     "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-sync",
     "--disable-default-apps", "--no-pings", "--disable-domain-reliability", "--disable-breakpad",
+    "--password-store=basic", "--use-mock-keychain",
     "--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>", "--host-resolver-rules=MAP * ~NOTFOUND",
     "--no-pdf-header-footer", "--print-to-pdf-no-header", `--print-to-pdf=${out}`, url,
   ];
 }
 
-// Environment names are case-insensitive on Windows: every spelling is dropped before setting.
-const withoutEnv = (env, names) => Object.fromEntries(Object.entries(env).filter(([k]) => !names.includes(k.toUpperCase())));
+// The browser gets only the environment it needs to run and find fonts and the display, not
+// the rest of the user's environment (which may hold tokens). Names are case-insensitive on
+// Windows; the temporary-folder variables point into the work folder.
+const BROWSER_ENV = /^(?:SYSTEMROOT|WINDIR|SYSTEMDRIVE|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMW6432|PROGRAMDATA|ALLUSERSPROFILE|COMMONPROGRAMFILES(?:\(X86\))?|COMMONPROGRAMW6432|LOCALAPPDATA|APPDATA|USERPROFILE|HOMEDRIVE|HOMEPATH|PUBLIC|PATH|PATHEXT|COMSPEC|OS|NUMBER_OF_PROCESSORS|PROCESSOR_[A-Z]+|USERNAME|USERDOMAIN|HOME|USER|LOGNAME|SHELL|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_RUNTIME_DIR|XDG_DATA_DIRS|XDG_CONFIG_DIRS|LANG|LANGUAGE|LC_[A-Z]+|TZ|FONTCONFIG_[A-Z_]+)$/;
+function browserEnv(env, tmpDir) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (BROWSER_ENV.test(k.toUpperCase()) && typeof v === "string") out[k] = v;
+  return { ...out, TMP: tmpDir, TEMP: tmpDir, TMPDIR: tmpDir };
+}
 
 // Prints htmlFile to a PDF. Returns { ok: true, pdf: Buffer, browser } or { ok: false, why }.
 function printPdf(htmlFile, { timeoutMs, browser = findBrowser() } = {}) {
@@ -939,7 +983,7 @@ function printPdf(htmlFile, { timeoutMs, browser = findBrowser() } = {}) {
     const r = spawnSync(browser.file, browserArgs(profile, out, url), {
       stdio: "ignore", shell: false, windowsHide: true, cwd: work, timeout: timeoutMs, killSignal: "SIGKILL",
       // The browser's own temporary files go inside the work folder and are removed with it.
-      env: { ...withoutEnv(process.env, ["TMP", "TEMP", "TMPDIR"]), TMP: tmpDir, TEMP: tmpDir, TMPDIR: tmpDir },
+      env: browserEnv(process.env, tmpDir),
     });
     if (r.error) return { ok: false, why: r.error.code === "ETIMEDOUT" ? `${browser.name} did not finish within ${Math.round(timeoutMs / 1000)} s` : `${browser.name} could not be run (${r.error.code || r.error.message})` };
     if (!fs.existsSync(out)) {
@@ -961,5 +1005,5 @@ function printPdf(htmlFile, { timeoutMs, browser = findBrowser() } = {}) {
 
 module.exports = {
   LIMITS, validateImage, scanImages, selectClean, createCollector, buildReadIndex, writeHtml, findBrowser, printPdf,
-  scratchpadDirs, changesState, browserArgs, CSP, esc, trimNewlines,
+  scratchpadDirs, changesState, browserArgs, browserEnv, CSP, esc, trimNewlines,
 };
