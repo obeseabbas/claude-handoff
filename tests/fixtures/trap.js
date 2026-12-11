@@ -34,7 +34,8 @@ for (const fn of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFil
 }
 
 // Filesystem calls on network/device paths
-const NET = /^(?:\\\\|\/\/|\\\/|\/\\|\/(?:net|Network|afs)(?:[\\/]|$))/i;
+// \\?\C:\... is the long-path form of a local path (Node 20's rmSync uses it on Windows): not network.
+const NET = /^(?!\\\\\?\\[A-Za-z]:\\)(?:\\\\|\/\/|\\\/|\/\\|\/(?:net|Network|afs)(?:[\\/]|$))/i;
 const fnames = ["existsSync", "statSync", "lstatSync", "readFileSync", "openSync", "readdirSync", "accessSync", "writeFileSync", "mkdirSync", "copyFileSync", "renameSync", "unlinkSync", "rmSync", "rmdirSync", "opendirSync", "createReadStream", "createWriteStream"];
 for (const fn of fnames) {
   const orig = fs[fn];
