@@ -14,16 +14,24 @@ const files = {
 };
 fs.writeFileSync(files.pdf, pdfBytes);
 fs.writeFileSync(files.html, "<!doctype html><title>probe</title><p>PROBE-HTML-BODY</p>\n");
+const http = require("http");
+let pageHtml = "", lastResult = null;
+const server = http.createServer((req, res) => {
+  if (req.method === "POST") { let b = ""; req.on("data", (d) => { b += d; }); req.on("end", () => { lastResult = JSON.parse(b); res.end("ok"); }); return; }
+  res.setHeader("content-type", "text/html; charset=utf-8"); res.end(pageHtml);
+});
+let pageUrl = "";
 const page = path.join(work, "paste.html");
-fs.writeFileSync(page, `<!doctype html><meta charset="utf-8"><textarea id="t" autofocus></textarea><script>
+pageHtml = (`<!doctype html><meta charset="utf-8"><textarea id="t" autofocus></textarea><script>
 window.R = null;
 document.addEventListener("paste", (e) => {
   const d = e.clipboardData, fl = [...d.files];
   const r = { types: [...d.types], items: [...d.items].map((i) => i.kind + ":" + i.type), text: d.getData("text/plain").slice(0, 200), uris: d.getData("text/uri-list").slice(0, 200), files: [] };
   Promise.all(fl.map(async (f) => { const b = new Uint8Array(await f.arrayBuffer()); return { name: f.name, type: f.type, size: f.size, head: String.fromCharCode(...b.slice(0, 15)) }; }))
-    .then((x) => { r.files = x; window.R = r; }, (err) => { r.error = String(err); window.R = r; });
+    .then((x) => { r.files = x; window.R = r; fetch("/result", { method: "POST", body: JSON.stringify(r) }); }, (err) => { r.error = String(err); window.R = r; fetch("/result", { method: "POST", body: JSON.stringify(r) }); });
 });
 </script>`);
+fs.writeFileSync(page, pageHtml);
 
 const results = [];
 const log = (o) => { results.push(o); console.log(JSON.stringify(o)); };
@@ -74,17 +82,23 @@ function readBack() {
 const browsers = {
   win32: { chrome: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", edge: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" },
   darwin: { chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", edge: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" },
-  linux: { chrome: "/usr/bin/google-chrome", edge: "/usr/bin/microsoft-edge", chromium: "/usr/bin/chromium" },
+  linux: { chrome: "/usr/bin/google-chrome", edge: "/usr/bin/microsoft-edge" },
+}[process.platform];
+const keyBrowsers = {
+  win32: { chrome: browsers.chrome, edge: browsers.edge, firefox: "C:\\Program Files\\Mozilla Firefox\\firefox.exe" },
+  darwin: { chrome: browsers.chrome, firefox: "/Applications/Firefox.app/Contents/MacOS/firefox", safari: "/Applications/Safari.app/Contents/MacOS/Safari" },
+  linux: { chrome: browsers.chrome, firefox: "/usr/bin/firefox" },
 }[process.platform];
 
 function pasteIn(exe, label) {
   return new Promise((resolve) => {
     const prof = fs.mkdtempSync(path.join(work, "prof-"));
-    const child = spawn(exe, [`--user-data-dir=${prof}`, "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--password-store=basic", "--use-mock-keychain", pathToFileURL(page).href],
+    const child = spawn(exe, [`--user-data-dir=${prof}`, "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--password-store=basic", "--use-mock-keychain", pageUrl],
       { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
-    let buf = "", id = 0, done = false, stderr = "";
+    let buf = "", id = 0, done = false, stderr = "", diag = "";
     const pending = new Map();
     child.stderr.on("data", (d) => { stderr = (stderr + d).slice(-2000); });
+    for (const s of [child.stdio[3], child.stdio[4], child.stderr]) s.on("error", () => {});
     child.stdio[4].on("data", (d) => {
       buf += d;
       let i;
@@ -101,13 +115,14 @@ function pasteIn(exe, label) {
       let target;
       for (let k = 0; k < 100 && !target; k++) {
         const t = await send("Target.getTargets");
-        target = ((t.result || {}).targetInfos || []).find((x) => x.type === "page" && /paste\.html/.test(x.url));
+        target = ((t.result || {}).targetInfos || []).find((x) => x.type === "page" && x.url.startsWith(pageUrl));
         if (!target) await new Promise((r) => setTimeout(r, 200));
       }
       if (!target) return finish({ error: "page not found" });
       const { result: { sessionId } } = await send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
       await send("Page.bringToFront", {}, sessionId);
-      await send("Runtime.evaluate", { expression: "document.getElementById('t').focus(); document.hasFocus()" }, sessionId);
+      const fo = await send("Runtime.evaluate", { expression: "document.getElementById('t').focus(); JSON.stringify({ focus: document.hasFocus(), vis: document.visibilityState })", returnByValue: true }, sessionId);
+      diag = fo.result && fo.result.result && fo.result.result.value;
       const mod = process.platform === "darwin" ? 4 : 2;
       await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "v", code: "KeyV", windowsVirtualKeyCode: 86, modifiers: mod, commands: ["paste"] }, sessionId);
       await send("Input.dispatchKeyEvent", { type: "keyUp", key: "v", code: "KeyV", windowsVirtualKeyCode: 86, modifiers: mod }, sessionId);
@@ -119,12 +134,56 @@ function pasteIn(exe, label) {
       }
       const ta = await send("Runtime.evaluate", { expression: "document.getElementById('t').value.slice(0,200)", returnByValue: true }, sessionId);
       clearTimeout(timer);
-      finish({ error: "no paste event", textarea: ta.result && ta.result.result && ta.result.result.value });
+      finish({ error: "no paste event", diag, textarea: ta.result && ta.result.result && ta.result.result.value });
     })().catch((e) => { clearTimeout(timer); finish({ error: String(e) }); });
   });
 }
 
+// Real Ctrl+V / Cmd+V from the operating system into the browser window.
+const FIREFOX_PREFS = ['user_pref("browser.shell.checkDefaultBrowser", false);', 'user_pref("browser.startup.homepage_override.mstone", "ignore");', 'user_pref("browser.aboutwelcome.enabled", false);', 'user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);', 'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);', 'user_pref("trailhead.firstrun.didSeeAboutWelcome", true);', 'user_pref("browser.startup.firstrunSkipsHomepage", true);'].join("\n");
+function launchFor(name, exe) {
+  const prof = fs.mkdtempSync(path.join(work, "kprof-"));
+  if (name === "firefox") { fs.writeFileSync(path.join(prof, "user.js"), FIREFOX_PREFS); return spawn(exe, ["-no-remote", "-profile", prof, "-new-window", pageUrl], { stdio: "ignore" }); }
+  if (name === "safari") return spawn("/usr/bin/open", ["-a", "Safari", pageUrl], { stdio: "ignore" });
+  return spawn(exe, [`--user-data-dir=${prof}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--password-store=basic", "--use-mock-keychain", "--new-window", pageUrl], { stdio: "ignore" });
+}
+function osPaste(name, child) {
+  if (process.platform === "win32") return run(PS, ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-Command", "-"], { input: [
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "$ws = New-Object -ComObject WScript.Shell",
+    `$p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match '${name === "firefox" ? "firefox" : name === "edge" ? "msedge" : "chrome"}' } | Select-Object -First 1`,
+    "if ($p) { [void]$ws.AppActivate($p.Id) }",
+    "Start-Sleep -Milliseconds 800",
+    "[System.Windows.Forms.SendKeys]::SendWait('^v')",
+    "'sent ' + [bool]$p"].join("\n") + "\n" });
+  if (process.platform === "darwin") {
+    const app = { firefox: "Firefox", safari: "Safari", chrome: "Google Chrome", edge: "Microsoft Edge" }[name];
+    return run("/usr/bin/osascript", ["-e", `tell application "${app}" to activate`, "-e", "delay 0.8", "-e", 'tell application "System Events" to keystroke "v" using command down']);
+  }
+  const cls = { firefox: "firefox", chrome: "google-chrome", edge: "microsoft-edge" }[name] || name;
+  const w = run("/usr/bin/xdotool", ["search", "--onlyvisible", "--class", cls]).out.split("\n").filter(Boolean).pop();
+  if (!w) return { status: 1, err: "no window" };
+  run("/usr/bin/xdotool", ["windowfocus", "--sync", w]);
+  return run("/usr/bin/xdotool", ["key", "--window", w, "ctrl+v"]);
+}
+async function keystrokePaste(name, exe) {
+  lastResult = null;
+  const child = launchFor(name, exe);
+  child.on("error", () => {});
+  await new Promise((r) => setTimeout(r, name === "firefox" || name === "safari" ? 9000 : 6000));
+  const k = osPaste(name, child);
+  for (let i = 0; i < 40 && !lastResult; i++) await new Promise((r) => setTimeout(r, 250));
+  try { child.kill(); } catch {}
+  if (name === "safari") run("/usr/bin/osascript", ["-e", 'tell application "Safari" to quit']);
+  if (process.platform === "win32") run("C:\\Windows\\System32\\taskkill.exe", ["/F", "/IM", name === "firefox" ? "firefox.exe" : name === "edge" ? "msedge.exe" : "chrome.exe"]);
+  if (process.platform === "linux" && name === "firefox") run("/usr/bin/pkill", ["-f", "kprof-"]);
+  await new Promise((r) => setTimeout(r, 1500));
+  return lastResult || { error: "no paste event", key: k };
+}
+
 (async () => {
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  pageUrl = `http://127.0.0.1:${server.address().port}/paste.html`;
   console.log("platform", process.platform, os.release(), "node", process.version);
   for (const [name, exe] of Object.entries(browsers)) {
     if (!fs.existsSync(exe)) { log({ browser: name, skipped: "not installed" }); continue; }
@@ -140,6 +199,19 @@ function pasteIn(exe, label) {
       }
     }
   }
+  // Round 2: a real keystroke from the operating system, one setter per platform (the first).
+  const [setter1, set1] = Object.entries(setters)[0];
+  for (const [name, exe] of Object.entries(keyBrowsers)) {
+    if (!fs.existsSync(exe)) { log({ mode: "keystroke", browser: name, skipped: "not installed" }); continue; }
+    for (const [kind, file] of Object.entries(files)) {
+      const s = set1(file);
+      const got = await keystrokePaste(name, exe);
+      const f = (got.files || [])[0];
+      const ok = !!f && (got.files || []).length === 1 && f.name === path.basename(file) && f.size === fs.statSync(file).size;
+      log({ ok, mode: "keystroke", browser: name, setter: setter1, kind, setStatus: s.status, paste: got });
+    }
+  }
+  server.close();
   const okCount = results.filter((r) => r.ok).length;
   console.log(`SUMMARY ${process.platform}: ${okCount} of ${results.filter((r) => !r.skipped).length} pastes delivered the file`);
   fs.writeFileSync(path.join(process.env.RUNNER_TEMP || work, "filecopy-probe.json"), JSON.stringify(results, null, 2));
