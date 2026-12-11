@@ -391,7 +391,8 @@ check("clean html: user images, presented files, deliverables and reply screensh
   const got = embeddedHashes(h);
   for (const k of ["pasted", "queued", "chart", "shotB", "report", "final", "agentShot"]) assert.ok(got.has(sanitizedHash(s.img[k])), "missing " + k);
   for (const k of ["shotA", "agentIntermediate"]) assert.ok(!got.has(sanitizedHash(s.img[k])), "intermediate " + k + " included");
-  assert.match(r.reason, /\d+ intermediate images? left out by clean mode/);
+  assert.match(r.reason, /Images: \d+ unique images? embedded, \d+ duplicate references? \(to (?:an image|images) shown earlier\), \d+ intermediate images? omitted \(clean mode\)/);
+  assert.match(h, /<p class="summary"><b>Images:<\/b> \d+ unique images? embedded/);
   assert.match(h, /Final visual deliverable/);
   assert.match(h, /state shown when Claude replied/);
   assert.ok(!h.includes("TOOL CALL"), "clean has no tool calls");

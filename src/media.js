@@ -692,8 +692,9 @@ figcaption b{color:#1f2937}
 .imgnote{font-size:13px;color:#92400e;background:#fffbeb;border:1px dashed #f59e0b;border-radius:6px;padding:6px 10px;margin:8px 0}
 .imgref{font-size:13px;color:#4b5563;margin:8px 0}
 footer{margin-top:40px;font-size:12px;color:#6b7280}
+.summary{margin-top:28px;font-size:13px;color:#374151;border-top:1px solid #e5e7eb;padding-top:10px}
 @page{size:A4;margin:14mm 12mm 16mm;@bottom-center{content:"Page " counter(page) " of " counter(pages);font:9pt system-ui,sans-serif;color:#6b7280}}
-@media print{body{background:#fff;font-size:11pt}main{max-width:none;padding:0}section{break-inside:auto}figure img{max-height:235mm;width:auto}.warn{break-inside:avoid}h1{font-size:17pt}}
+@media print{body{background:#fff;font-size:11pt}main{max-width:none;padding:0}section{break-inside:auto}section>h2,.part{break-after:avoid;page-break-after:avoid}section.visual{break-inside:avoid;page-break-inside:avoid}figure{margin:8px 0;padding:8px}figure img{max-height:115mm;max-width:100%;width:auto;height:auto;object-fit:contain}figcaption{break-before:avoid}.warn{break-inside:avoid}h1{font-size:17pt}}
 `;
 const CSS_HASH = crypto.createHash("sha256").update(CSS).digest("base64");
 const CSP = `default-src 'none'; img-src data:; style-src 'sha256-${CSS_HASH}'; base-uri 'none'; form-action 'none'`;
@@ -721,7 +722,7 @@ function sectionClass(label) {
 
 // Writes the HTML document for an export text (already redacted, with tagged marker lines)
 // to fd, embedding images. Returns statistics.
-function writeHtml(fd, { text, tag, title, collector, deadline, docLimit = LIMITS.documentBytes, warning }) {
+function writeHtml(fd, { text, tag, title, collector, deadline, docLimit = LIMITS.documentBytes, warning, summary }) {
   let bytes = 0;
   const w = (s) => { const b = Buffer.from(s, "utf8"); fs.writeSync(fd, b); bytes += b.length; };
   const stats = { embedded: 0, unique: 0, duplicates: 0, unavailable: 0, skipped: 0, imageBytes: 0, reasons: [] , pixels: 0 };
@@ -798,6 +799,7 @@ function writeHtml(fd, { text, tag, title, collector, deadline, docLimit = LIMIT
   }
   closeSection();
   while (depthStack.pop()) w("</div>\n");
+  if (summary) w(`<p class="summary"><b>Images:</b> ${esc(summary(stats))}.</p>\n`);
   w(`<footer>Exported by claude-handoff. Static document: no scripts, no external resources.</footer>\n</main>\n</body>\n</html>\n`);
   return { bytes, stats };
 

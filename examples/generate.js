@@ -56,6 +56,8 @@ ${banner}
  </div>
 </div>`;
 const DAYS = [["Mon", 21], ["Tue", 22], ["Wed", 24], ["Thu", 27], ["Fri", 25], ["Sat", 20], ["Sun", 19]];
+// Phone width: narrower bars and smaller labels, so all seven days fit (nothing overflows).
+const mobileBars = DAYS.map(([d, t]) => `<div style="flex:1;min-width:0;text-align:center;font-size:10px"><div style="font-weight:600">${t}°</div><div style="height:${(t - 15) * 8}px;background:${t === 27 ? "#f97316" : "#3b82f6"};border-radius:3px 3px 0 0"></div><div>${d}</div></div>`).join("");
 const barHtml = DAYS.map(([d, t]) => `<div style="flex:1;text-align:center;font-size:13px"><div style="font-weight:600">${t}°</div><div style="height:${(t - 15) * 12}px;background:${t === 27 ? "#f97316" : "#3b82f6"};border-radius:4px 4px 0 0"></div><div>${d}</div></div>`).join("");
 
 const img = {
@@ -68,9 +70,9 @@ const img = {
    <div style="margin-top:14px;font-size:16px;transform:rotate(-2deg)">→ dark header, light cards, rounded corners</div></div>`),
   error: shot("error", 900, 430, dash(`<div style="background:#dc2626;color:#fff;padding:10px 24px;font-weight:600">⚠ Error 429: API quota exceeded — showing cached data from 06:00</div>`, "—", DAYS.map(([d]) => `<div style="flex:1;text-align:center;color:#94a3b8">${d}<div style="height:40px;background:#e2e8f0"></div></div>`).join(""))),
   final: shot("final", 900, 400, dash("", "23 °C", barHtml)),
-  mobile: shot("mobile", 375, 640, `<div style="background:#0f172a;color:#fff;padding:14px;font-size:18px;font-weight:600">☰ &nbsp;SkyCast</div>
+  mobile: shot("mobile", 375, 640, `<div style="width:375px;height:640px;overflow:hidden"><div style="background:#0f172a;color:#fff;padding:14px;font-size:18px;font-weight:600">☰ &nbsp;SkyCast</div>
    <div style="padding:14px;background:#f1f5f9;height:600px"><div style="background:#fff;border-radius:10px;padding:16px"><div style="color:#64748b">Current weather</div><div style="font-size:20px;font-weight:600">Lisbon, Portugal</div><div style="font-size:48px;font-weight:700">23 °C</div><div>Sunny</div></div>
-   <div style="background:#fff;border-radius:10px;padding:16px;margin-top:12px"><div style="color:#64748b;margin-bottom:8px">7-day forecast</div><div style="display:flex;align-items:flex-end;gap:6px;height:130px">${barHtml.replace(/\* 12/g, "")}</div></div></div>`),
+   <div style="background:#fff;border-radius:10px;padding:16px;margin-top:12px"><div style="color:#64748b;margin-bottom:8px">7-day forecast</div><div style="display:flex;align-items:flex-end;gap:4px;height:130px;overflow:hidden">${mobileBars}</div></div></div></div>`),
   architecture: shot("architecture", 860, 300, `<div style="padding:30px;background:#fff;height:300px;font-size:16px">
    <div style="display:flex;align-items:center;gap:0">
    ${["Browser UI<br><small>React SPA</small>", "API Gateway<br><small>rate limit 60/min</small>", "Weather Service<br><small>Node.js</small>", "Cache<br><small>Redis · TTL 10 min</small>"].map((t, i) => `${i ? '<div style="width:46px;text-align:center;font-size:26px;color:#475569">→</div>' : ""}<div style="border:2px solid #2563eb;background:#eff6ff;border-radius:10px;padding:18px 10px;width:160px;text-align:center;font-weight:600">${t}</div>`).join("")}

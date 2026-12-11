@@ -17,6 +17,8 @@ A zero-token Claude Code utility that turns entire development tasks into portab
 
 **One command. One file. Zero additional inference tokens.**
 
+**New in 1.2: images in the same file.** `/handoff pdf` and `/handoff html` export the task **with its screenshots, diagrams and pictures embedded where they happened**, so ChatGPT gets text and images in one upload. See [Multimedia exports](#multimedia-exports-images-in-one-file).
+
 **94.1% smaller exports** in a real five-agent engineering session, with all five final agent reports preserved.
 
 No summarization. No API calls. No external dependencies. Just your context, ready to go.
@@ -73,7 +75,9 @@ On Linux, the program must be installed in `/usr/bin`, `/bin`, `/usr/local/bin` 
 
 > **Clipboard privacy.** Once copied, the export is outside handoff's control. Clipboard history (Windows **Win+V**, clipboard managers on Linux and macOS) can keep it after you paste, and clipboard sync (Windows cloud clipboard, Apple Universal Clipboard, some clipboard managers) can send it to your other devices or a cloud service. Other programs running as you can read the clipboard, and on X11 so can any program with access to your display. Redaction is pattern-based, so read the export before you paste it anywhere.
 
-**Images: HTML and PDF exports (optional).** Add `html` or `pdf` to any command to get **one file with the session's images in it**, instead of a `.txt` file plus separate pictures:
+### Multimedia exports: images in one file
+
+Add `html` or `pdf` to any command to get **one file with the session's images in it**, instead of a `.txt` file plus separate pictures:
 
 | Command | What you get |
 |---|---|
@@ -85,11 +89,21 @@ On Linux, the program must be installed in `/usr/bin`, `/bin`, `/usr/local/bin` 
   - Images stored in the transcript are used as Claude saw them. A file Claude sent you is not stored in the transcript: handoff uses the copy Claude viewed if there is one, otherwise the file as it is on disk now, labelled as such. It reads such files only from the project folder and from the **current session's** scratchpad folder, with the same protections as other files. A file that has gone, or is anywhere else, is listed as unavailable with the reason.
   - Repeated images are embedded once; later repeats link to the first.
 - **Clean mode** keeps your images, images Claude sent you, final visual deliverables (the last view of an image file the session created or changed), and the screenshots behind Claude's replies (the last screenshot before a reply, if nothing changed the page in between; at most 8, plus one per subagent). Other screenshots are left out, and the message says how many.
-- **PDF** needs Microsoft Edge, Google Chrome, Chromium or Brave, installed in its standard location. handoff runs it headless with a new empty profile (none of your browsing data, cookies or extensions), with networking disabled, and deletes everything it created afterwards. If no browser is found, or printing fails or runs out of time, you get the `.html` file instead and the message says why. Nothing is downloaded or installed.
-- **For ChatGPT, prefer PDF.** A PDF carries the images as pictures and its text is searchable. An HTML file may be read as text only (the images then become unreadable base64). If you have only the HTML, open it in any browser and choose **Print → Save as PDF**; the layout is made for this.
+- **Browser requirements for PDF.** handoff prints with a Chromium-based browser that is already installed. Nothing is downloaded or installed, and `html` needs no browser at all.
+
+  | Platform | Browsers it uses (first found) | Where they must be installed |
+  |---|---|---|
+  | Windows | Edge, Chrome, Chromium, Brave | `Program Files` or `Program Files (x86)` on the system drive. Per-user installs in `AppData` are not used |
+  | macOS | Chrome, Edge, Chromium, Brave | `/Applications` |
+  | Linux | Chrome, Chromium, Edge, Brave | The distribution's or vendor's package folders (`/usr/bin`, `/bin`, `/usr/local/bin`, `/opt/google/chrome`, `/opt/microsoft/msedge`, `/opt/brave.com/brave`, NixOS `/run/current-system/sw/bin`), owned by root and not writable by other users. Snap, Flatpak and per-user installs are not used |
+
+  The browser runs headless with a new empty profile (none of your browsing data, cookies, sign-ins or extensions) and with its sandbox on. Its network requests are made to fail: every host name resolves to nothing and traffic goes to a closed local proxy. Edge still *attempts* background requests to Microsoft in this mode; those attempts fail, and a test confirms no connection is made. handoff deletes the temporary profile and files afterwards.
+- **HTML fallback.** If no suitable browser is found, the browser fails (for example, a Chromium on Linux that cannot start its sandbox; handoff never turns the sandbox off), or printing would not finish within Claude Code's 60-second hook limit, you get the `.html` export instead and the message says why. Open it in any browser and choose **Print → Save as PDF**: the print layout is built for this.
+- **For ChatGPT, prefer PDF.** A PDF carries the images as pictures and its text is searchable; ChatGPT answered questions about the sample PDFs' images correctly. An HTML file may be read as text only (the images then become unreadable base64).
+- **The count at the end** of the file and in the message says how many unique images are embedded, how many references repeat an image shown earlier (embedded once and linked), how many intermediate images clean mode omitted, and how many were unavailable.
 - `copy` cannot be combined with `html` or `pdf`: the clipboard only ever receives text.
 
-> **Images are not redacted.** Text that looks like a credential is redacted, but images are embedded as they are. Screenshots and pictures can show passwords, API keys, tokens, emails, names or anything else that was on screen. Every HTML and PDF export says so at the top. Look through the images before you share the file. (Metadata such as EXIF, GPS and comments is removed from embedded images.)
+> **Images are not redacted.** Text that looks like a credential is redacted, but images are embedded as they are: redaction works on text and cannot see inside pictures. Screenshots can show passwords, API keys, tokens, emails, names, other open windows or anything else that was on screen. Every HTML and PDF export says so at the top, and so does the message. Look through every image before you share the file. (Metadata such as EXIF, GPS and comments is removed from embedded images.)
 
 [`examples/sample-full.pdf`](examples/sample-full.pdf) and [`examples/sample-clean.pdf`](examples/sample-clean.pdf), with their `.html` versions, are exports of a synthetic session with a wireframe, screenshots, a diagram and a chart.
 
@@ -196,7 +210,7 @@ The installer:
 
 **What each mode includes:** see [Commands](#commands) and [What clean mode keeps](#what-clean-mode-keeps). Full modes include tool output verbatim. That covers command output, file contents Claude read, and web pages it fetched.
 
-**No network.** Exports make no network requests and no model requests. They start no other programs, with three exceptions, all run by absolute path and never through a shell: on Windows, unless `HANDOFF_OUT_DIR` is set, each export reads the Desktop location from the registry with `reg.exe`; with `copy`, the system clipboard program receives the export on its standard input; and with `pdf`, a browser from its standard install location prints the export, with a temporary empty profile and every network request made to fail (tested: no connection is made). HTML exports contain no scripts and no external references, and a Content Security Policy blocks anything but the embedded images and the page's own style.
+**No network.** Exports make no network requests and no model requests. They start no other programs, with three exceptions, all run by absolute path and never through a shell: on Windows, unless `HANDOFF_OUT_DIR` is set, each export reads the Desktop location from the registry with `reg.exe`; with `copy`, the system clipboard program receives the export on its standard input; and with `pdf`, a browser from its standard install location prints the export, with a temporary empty profile and every network request made to fail (tested: no connection is made; the browser may still try, and Edge does). HTML exports contain no scripts and no external references, and a Content Security Policy blocks anything but the embedded images and the page's own style.
 
 **Redaction has limits.** Known credential formats are replaced with `[REDACTED]`:
 - provider API keys and tokens
@@ -258,6 +272,7 @@ Please report it privately. See [SECURITY.md](SECURITY.md).
 | Windows 11, Claude Code CLI and Claude Desktop (Code tab) | **Tested.** Real sessions, plus end-to-end runs with real Claude Code against a local mock API |
 | Windows, macOS and Linux: exporter, clean mode, redaction, installer | **Tested in CI** (GitHub Actions) on all three platforms with Node 20 and 22 |
 | macOS and Linux with a real Claude Code session | **Expected to work, not yet verified.** Same hook mechanism and file layout. Reports welcome |
+| PDF printing | **Tested in CI** with Edge (Windows) and Google Chrome (macOS, Linux), and locally with Edge on Windows 11 |
 
 The Desktop folder is found from the Windows shell-folder setting, from `~/.config/user-dirs.dirs` on Linux, or as `~/Desktop`. If there is no Desktop folder, the home folder is used. Set `HANDOFF_OUT_DIR` to save somewhere else.
 

@@ -371,7 +371,7 @@ function buildClean(o) {
     `Contents:    ${prompts} user prompt(s), ${assistantMsgs} assistant message(s), ${agents.length} subagent(s), ${reportsTotal} unique subagent report(s)` +
       (duplicateCount ? `, ${duplicateCount} duplicate report cop${duplicateCount === 1 ? "y" : "ies"} omitted` : "") +
       `, ${inventory.files.length} file(s) in inventory, ${docs.length} file(s) with contents` + (compactions ? `, ${compactions} compaction summar${compactions === 1 ? "y" : "ies"} omitted` : "") +
-      (M ? `, ${M.records.length} image(s) included, ${M.omitted} intermediate image(s) left out` : ""),
+      (M ? `, ${M.records.length} image reference(s) (repeats of one image are embedded once), ${M.omitted} intermediate image(s) omitted` : ""),
     "Notes:       Verbatim, chronological text; nothing is summarised. Left out: tool calls and",
     "             results (except final subagent reports), code versions, tool terminal output, diffs,",
     "             subagent working transcripts, compaction summaries, harness bookkeeping and",

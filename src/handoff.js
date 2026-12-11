@@ -99,14 +99,21 @@ function copyNote(c) {
   return `\nWarning: NOT copied to the clipboard: ${c.why}. The export was saved to the file above.`;
 }
 
+// "6 unique images embedded, 1 duplicate reference, 1 intermediate image omitted (clean mode),
+// 2 unavailable": the same wording in the result message and at the end of the file.
+function imageSummary(s, omitted) {
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const parts = [n(s.unique, "unique image embedded", "unique images embedded")];
+  if (s.duplicates) parts.push(n(s.duplicates, "duplicate reference (to an image shown earlier)", "duplicate references (to images shown earlier)"));
+  if (omitted) parts.push(n(omitted, "intermediate image omitted (clean mode)", "intermediate images omitted (clean mode)"));
+  if (s.unavailable) parts.push(`${s.unavailable} unavailable or not embedded (each listed in the file with the reason)`);
+  return parts.join(", ");
+}
+
 function mediaMessage(r) {
   const m = r.media, s = m.stats;
   const lines = [r.file, formatSize(r.bytes)];
-  const parts = [`${s.embedded} embedded`];
-  if (s.duplicates) parts.push(`${s.duplicates} repeat${s.duplicates === 1 ? "" : "s"} shown once`);
-  if (s.unavailable) parts.push(`${s.unavailable} unavailable (listed in the file)`);
-  if (m.omitted) parts.push(`${m.omitted} intermediate image${m.omitted === 1 ? "" : "s"} left out by clean mode`);
-  lines.push(`Images: ${parts.join(", ")}`);
+  lines.push(`Images: ${imageSummary(s, m.omitted)}`);
   if (s.truncated) lines.push("Warning: the export was cut short by the time limit; the file says where it stops.");
   if (m.format === "pdf") lines.push(m.pdf.ok ? `PDF printed with ${m.pdf.browser} (offline, temporary profile).` : `Warning: the PDF was NOT created: ${m.pdf.why}. The HTML version was saved instead (open it in a browser and print it to PDF).`);
   lines.push("Warning: images are not redacted. Screenshots and pictures may show passwords, keys or personal information.");
@@ -306,7 +313,7 @@ function removeStaleTemp() {
 // in place of the PDF.
 function writeMediaExport({ media, format, dir, base, text, collector, project, clean, omitted }) {
   const title = oneLine(`Claude Code handoff — ${project} — ${stamp(new Date()).replace("_", " ")}`);
-  const write = (fd, deadline) => media.writeHtml(fd, { text, tag: TAG, title, collector, deadline, warning: IMAGE_WARNING });
+  const write = (fd, deadline) => media.writeHtml(fd, { text, tag: TAG, title, collector, deadline, warning: IMAGE_WARNING, summary: (s) => imageSummary(s, omitted) });
   const done = (file, stats, pdf) => ({ file, bytes: fs.statSync(file).size, clean: !!clean, synced: looksCloudSynced(file), media: { format, stats, pdf, omitted } });
   if (format === "html") {
     const { file, fd } = openUnique(dir, base, "html");
