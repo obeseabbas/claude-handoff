@@ -428,12 +428,12 @@ function skillText() {
   return [
     "---",
     "name: handoff",
-    'description: Export this session\'s transcript to a .txt file in "Claude Handoffs" on the Desktop. /handoff = latest task, full; /handoff all = whole session, full; /handoff clean = latest task, compact (prompts, assistant text, subagent reports, file inventory, report/status files); /handoff clean all = whole session, compact. Runs locally through a hook; no model request.',
-    'argument-hint: "[clean] [all]"',
+    'description: Export this session\'s transcript to a .txt file in "Claude Handoffs" on the Desktop. /handoff = latest task, full; /handoff all = whole session, full; /handoff clean = latest task, compact (prompts, assistant text, subagent reports, file inventory, report/status files); /handoff clean all = whole session, compact. Add copy (e.g. /handoff clean copy) to also copy the saved export to the clipboard. Runs locally through a hook; no model request.',
+    'argument-hint: "[clean] [all] [copy]"',
     "disable-model-invocation: true",
     "---",
     "",
-    "Nothing was exported: the /handoff hook did not handle this message. Tell the user that in one sentence, without guessing why (hooks can be disabled, blocked by policy or not installed), then carry on with anything else the message asked for. Do not try to produce the export yourself.",
+    "Nothing was exported or copied: the /handoff hook did not handle this message. Tell the user that in one sentence, without guessing why (hooks can be disabled, blocked by policy or not installed), then carry on with anything else the message asked for. Do not try to produce the export yourself.",
     "",
   ].join("\n");
 }

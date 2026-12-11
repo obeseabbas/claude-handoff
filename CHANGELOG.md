@@ -1,6 +1,15 @@
 # Changelog
 
-## 1.0.2 — unreleased
+## 1.1.0 — unreleased
+
+- **New: `copy`.** Add `copy` to any command (`/handoff copy`, `/handoff all copy`, `/handoff clean copy`, `/handoff clean all copy`) to also copy the saved export's full, redacted text to the clipboard. It is off unless you ask for it. The file is saved exactly as before; if copying fails, it is still saved and a warning says why.
+  - Windows uses `%SystemRoot%\System32\clip.exe`, macOS `/usr/bin/pbcopy`, Linux `wl-copy`, `xclip` or `xsel` from fixed system folders only. Each is run by absolute path, gets the text on standard input, and never through a shell. The clipboard is never read.
+  - On Windows the clipboard holds CRLF line breaks.
+  - README and SECURITY.md describe clipboard history and sync risks.
+- The skill's argument hint is now `[clean] [all] [copy]`, and the usage message mentions `copy`.
+- Tests: `tests/clipboard-test.js`.
+
+## 1.0.2 — 2026-12-10
 
 A security release. It fixes the findings of an AI-assisted security review of 1.0.1; [SECURITY_AUDIT.md](SECURITY_AUDIT.md) has the full register. Upgrade by running the installer again. The four commands are unchanged. The export format changes slightly: marker lines end with a per-export tag, a `Markers:` header line explains it, home paths show as `~`, task-mode full exports show a one-line marker instead of the compaction summary, unknown content blocks become a one-line note, and the results of reading credentials files become a note.
 

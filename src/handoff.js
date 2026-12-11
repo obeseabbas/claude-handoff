@@ -2,10 +2,11 @@
 // /handoff — deterministic transcript exporter for Claude Code.
 //
 // Runs as a UserPromptSubmit (and UserPromptExpansion) hook. For any prompt other than
-// `/handoff [clean] [all]` it exits 0 with no output, so the prompt goes on untouched.
+// `/handoff [clean] [all] [copy]` it exits 0 with no output, so the prompt goes on untouched.
 // For /handoff it reads the session's JSONL transcript, writes one UTF-8 .txt file to
 // "<Desktop>/Claude Handoffs" (or $HANDOFF_OUT_DIR), and blocks the prompt, so no model
-// request is made. Clean mode lives in clean.js.
+// request is made. Clean mode lives in clean.js. With `copy`, the saved file's text is also
+// written to the system clipboard (see copyToClipboard); the clipboard is never read.
 //
 // No dependencies beyond Node's standard library.
 //
@@ -16,7 +17,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawnSync } = require("child_process");
 
 // Matched against the trimmed prompt; linear time on any input.
 const HANDOFF_RE = /^\/handoff(?:\s+([\s\S]*))?$/i;
@@ -56,7 +57,7 @@ function main() {
   if (mode === "usage") {
     // No suppressOriginalPrompt here: the typed text is shown back, so nothing is lost.
     return block(
-      "Usage: /handoff (latest task) | /handoff all (entire session) | /handoff clean (latest task, compact) | /handoff clean all (entire session, compact)",
+      "Usage: /handoff (latest task) | /handoff all (entire session) | /handoff clean (latest task, compact) | /handoff clean all (entire session, compact). Add copy to any of these to also copy the export to the clipboard.",
       { keepPrompt: true }
     );
   }
@@ -69,6 +70,8 @@ function main() {
       all: mode.all,
       clean: mode.clean,
     });
+    // Only when asked for (`copy`): the saved file's exact text, after the file is written.
+    if (mode.copy) result.copy = copyToClipboard(fs.readFileSync(result.file, "utf8"));
     block(resultMessage(result));
   } catch (err) {
     block(`/handoff failed: ${err && err.message ? err.message : String(err)}`);
@@ -76,7 +79,7 @@ function main() {
 }
 
 function resultMessage(r) {
-  const sync = r.synced ? "\nNote: this folder looks cloud-synced, so the export may be uploaded. Set HANDOFF_OUT_DIR to keep exports local." : "";
+  const sync = (r.synced ? "\nNote: this folder looks cloud-synced, so the export may be uploaded. Set HANDOFF_OUT_DIR to keep exports local." : "") + copyNote(r.copy);
   if (!r.clean) return `${r.file}\n${formatSize(r.bytes)}${sync}`;
   const head = `${r.file}\nClean export: ${formatSize(r.bytes)}\nOriginal export: ${formatSize(r.fullBytes)}\n`;
   if (r.fullBytes && r.bytes <= r.fullBytes) return head + `Reduction: ${(100 * (1 - r.bytes / r.fullBytes)).toFixed(1)}%${sync}`;
@@ -84,13 +87,21 @@ function resultMessage(r) {
   return head + `Reduction: none (clean is ${more}% larger: its section headers and any project status/documentation files it adds outweigh what it leaves out)${sync}`;
 }
 
-// Returns null (not /handoff), "usage" (bad arguments) or { all, clean }.
+function copyNote(c) {
+  if (!c) return "";
+  if (c.ok) return `\nCopied to the clipboard (${c.chars.toLocaleString("en-US")} characters, with ${c.tool}).`;
+  return `\nWarning: NOT copied to the clipboard: ${c.why}. The export was saved to the file above.`;
+}
+
+// Returns null (not /handoff), "usage" (bad arguments) or { all, clean, copy }. Each word may
+// appear once, in any order.
 function parseArgs(args) {
   const words = String(args || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const mode = { all: false, clean: false };
+  const mode = { all: false, clean: false, copy: false };
   for (const w of words) {
     if (w === "all" && !mode.all) mode.all = true;
     else if (w === "clean" && !mode.clean) mode.clean = true;
+    else if (w === "copy" && !mode.copy) mode.copy = true;
     else return "usage";
   }
   return mode;
@@ -925,6 +936,88 @@ function writeUnique(dir, base, text) {
   throw new Error("could not find a free file name");
 }
 
+// ---------------------------------------------------------------------------------------
+// Clipboard (`/handoff ... copy` only)
+// ---------------------------------------------------------------------------------------
+// The text is written to a system clipboard program's standard input. It is never passed as
+// an argument, never goes through a shell, and the clipboard is never read. Programs are run
+// by absolute path from system folders only (never found through PATH or the current
+// folder, where a repository could plant one: see EXP-01), with the home folder as the
+// working folder.
+
+// Linux/BSD: the only folders searched, in order. A program must be a regular file owned by
+// root and not writable by group or others (checked on its real path).
+const CLIP_DIRS = ["/usr/bin", "/bin", "/usr/local/bin", "/run/current-system/sw/bin"];
+const CLIP_TIMEOUT_MS = 20000;
+
+function trustedPosixProgram(name) {
+  for (const dir of CLIP_DIRS) {
+    try {
+      const real = fs.realpathSync(path.join(dir, name));
+      const st = fs.statSync(real);
+      if (st.isFile() && st.uid === 0 && (st.mode & 0o022) === 0 && (st.mode & 0o111)) return real;
+    } catch {}
+  }
+  return null;
+}
+
+// The program for this system, or { why } if there is none.
+function clipboardProgram(env = process.env, platform = process.platform) {
+  const utf8 = (t) => Buffer.from(t, "utf8");
+  if (platform === "win32") {
+    const root = env.SystemRoot || env.windir || "C:\\Windows";
+    if (!path.win32.isAbsolute(root) || isNetworkPath(root)) return { why: "the Windows folder (SystemRoot) is not a local absolute path" };
+    const file = path.win32.join(root, "System32", "clip.exe");
+    if (!fs.existsSync(file)) return { why: `${file} was not found` };
+    // clip.exe takes UTF-16LE without a byte-order mark as Unicode text, unchanged.
+    return { file, args: [], tool: "clip.exe", encode: (t) => Buffer.from(t, "utf16le") };
+  }
+  if (platform === "darwin") {
+    if (!fs.existsSync("/usr/bin/pbcopy")) return { why: "/usr/bin/pbcopy was not found" };
+    // pbcopy decodes its input using the locale: force UTF-8.
+    return { file: "/usr/bin/pbcopy", args: [], tool: "pbcopy", encode: utf8, env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LC_CTYPE: "UTF-8" } };
+  }
+  const tried = [];
+  if (env.WAYLAND_DISPLAY) {
+    const p = trustedPosixProgram("wl-copy");
+    if (p) return { file: p, args: ["--type", "text/plain;charset=utf-8"], tool: "wl-copy", encode: utf8 };
+    tried.push("wl-copy");
+  }
+  if (env.DISPLAY) {
+    const x = trustedPosixProgram("xclip");
+    if (x) return { file: x, args: ["-selection", "clipboard", "-in"], tool: "xclip", encode: utf8 };
+    const s = trustedPosixProgram("xsel");
+    if (s) return { file: s, args: ["--clipboard", "--input"], tool: "xsel", encode: utf8 };
+    tried.push("xclip", "xsel");
+  }
+  if (!tried.length) return { why: "no graphical session was found (neither WAYLAND_DISPLAY nor DISPLAY is set)" };
+  return { why: `no trusted ${tried.join(" or ")} was found in ${CLIP_DIRS.join(", ")}` };
+}
+
+// Returns { ok: true, tool, chars } or { ok: false, why }. Never throws.
+function copyToClipboard(text) {
+  try {
+    const prog = clipboardProgram();
+    if (!prog.file) return { ok: false, why: prog.why };
+    const r = spawnSync(prog.file, prog.args, {
+      input: prog.encode(text),
+      // No pipes back: X11/Wayland clipboard programs leave a process running that owns the
+      // clipboard, and an open pipe would make this call wait for it.
+      stdio: ["pipe", "ignore", "ignore"],
+      shell: false,
+      windowsHide: true,
+      timeout: CLIP_TIMEOUT_MS,
+      cwd: os.homedir(),
+      env: { ...process.env, ...(prog.env || {}) },
+    });
+    if (r.error) return { ok: false, why: r.error.code === "ETIMEDOUT" ? `${prog.tool} did not finish within ${CLIP_TIMEOUT_MS / 1000} s` : `${prog.tool} could not be run (${r.error.code || r.error.message})` };
+    if (r.status !== 0) return { ok: false, why: r.signal ? `${prog.tool} was stopped (${r.signal})` : `${prog.tool} exited with code ${r.status}` };
+    return { ok: true, tool: prog.tool, chars: text.length };
+  } catch (err) {
+    return { ok: false, why: `unexpected error (${err && err.message ? err.message : String(err)})` };
+  }
+}
+
 function formatSize(bytes) {
   const units = ["bytes", "KB", "MB", "GB"];
   let v = bytes, u = 0;
@@ -932,7 +1025,7 @@ function formatSize(bytes) {
   return u === 0 ? `${bytes} bytes` : `${v.toFixed(1)} ${units[u]} (${bytes.toLocaleString("en-US")} bytes)`;
 }
 
-module.exports = { exportHandoff, detectMode, isGenuinePrompt, redact, readProjectFile, isNetworkPath, safeName, resultMessage, desktopDirForTest: desktopDir };
+module.exports = { exportHandoff, detectMode, isGenuinePrompt, redact, readProjectFile, isNetworkPath, safeName, resultMessage, desktopDirForTest: desktopDir, clipboardProgram, copyToClipboard };
 
 if (require.main === module) {
   try {

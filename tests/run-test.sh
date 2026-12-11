@@ -81,6 +81,14 @@ grep -qE "created +report\.md" "$C" && grep -qE "modified +notes\.txt" "$C" && o
 grep -q "TOOL CALL\|TOOL RESULT\|FILE CHANGE\|PRIVATE-REASONING-MARKER\|Z9y8X7w6V5u4\|abc123def456" "$C" "$CA" && bad "clean contains excluded or secret content" || ok "clean excludes raw tool I/O, diffs, thinking and secrets"
 [ "$(wc -c < "$C")" -lt "$(wc -c < "$T")" ] && ok "clean is smaller than full" || bad "clean not smaller"
 
+# copy (v1.1.0): only with HANDOFF_TEST_REAL_CLIPBOARD=1, because it overwrites the clipboard.
+if [ "${HANDOFF_TEST_REAL_CLIPBOARD:-0}" = 1 ]; then
+  before_copy=$(grep -c /v1/messages "$LOG")
+  claude -p --model claude-sonnet-5-5 --resume "$SID" "/handoff clean copy" < /dev/null > h6.txt 2>&1; echo "--- /handoff clean copy printed:"; cat h6.txt
+  [ "$(grep -c /v1/messages "$LOG")" = "$before_copy" ] && ok "no model request during /handoff clean copy" || bad "model request during /handoff clean copy"
+  grep -q "Copied to the clipboard" h6.txt && ok "clean copy reports the copy" || bad "clean copy did not report a copy"
+fi
+
 echo; node "$HERE/redact-test.js" || fail=1
 echo; node "$HERE/clean-test.js" | grep -v "^PASS" || true
 node "$HERE/clean-test.js" > /dev/null || fail=1

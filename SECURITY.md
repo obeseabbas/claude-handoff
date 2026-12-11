@@ -51,6 +51,7 @@ Claude Code sends every prompt you type to `UserPromptSubmit` hooks before conta
 - **`/handoff …`:**
   - The hook exports the transcript locally and returns `decision: "block"`, so no model request is made.
   - A typo such as `/handoff please` gets a usage message and is blocked too.
+  - It starts another program only in two cases: `reg.exe` on Windows (see [What an export reads](#what-an-export-reads)), and the clipboard program when you add `copy` (see [Clipboard (`copy`)](#clipboard-copy)).
 - **If the hook fails to start or times out** on the `/handoff` command, Claude Code blocks the command (`onFailure: "block"`).
 - **If hooks are not running at all,** `/handoff` reaches the model as an ordinary request carrying the skill's short text, which says nothing was exported. Hooks don't run when:
   - `disableAllHooks` is set
@@ -78,7 +79,7 @@ Claude Code sends every prompt you type to `UserPromptSubmit` hooks before conta
   - files with several hard links, and NTFS alternate data streams
   - files over 5 MB, unreadable files and binary files
 - **Tool results in the transcript** are exported verbatim in full modes. There is one exception: when Claude read a credentials-style file with the Read, Edit or Grep tool, named one in a shell command (`cat ~/.npmrc`, `python -c "open('.env')"`, `source .env`), or printed environment variables (`env`, `printenv NAME`), the result is replaced with a note. This is a list of common cases, not every possible way: anything else is only pattern-redacted.
-- **Desktop location.** On Windows the Desktop folder is read from the registry, using `%SystemRoot%\System32\reg.exe` by absolute path. It runs on every export unless `HANDOFF_OUT_DIR` is set, and it is the only other program the hook ever starts. On Linux, `~/.config/user-dirs.dirs` is read instead.
+- **Desktop location.** On Windows the Desktop folder is read from the registry, using `%SystemRoot%\System32\reg.exe` by absolute path. It runs on every export unless `HANDOFF_OUT_DIR` is set. Apart from the clipboard program (only with `copy`), it is the only other program the hook starts. On Linux, `~/.config/user-dirs.dirs` is read instead.
 
 ## What an export writes
 
@@ -86,9 +87,18 @@ Each export writes one new `.txt` file, in `Desktop/Claude Handoffs` or in `HAND
 - It never overwrites a file. If the name is taken, `_2`, `_3`, … is added.
 - On macOS and Linux the file is created with mode `0600` and the folder with `0700`.
 
+## Clipboard (`copy`)
+
+Only when you add `copy` (`/handoff copy`, `/handoff clean all copy`, …), after the file is saved:
+- **What is copied:** the saved file's full text, which is already redacted. Nothing else.
+- **How:** one system program, run by absolute path with the home folder as its working folder, receives the text on its standard input. The text is never passed as an argument, never goes through a shell and is never run. Windows uses `%SystemRoot%\System32\clip.exe`; macOS `/usr/bin/pbcopy`; Linux `wl-copy` (Wayland) or `xclip` / `xsel` (X11), only from `/usr/bin`, `/bin`, `/usr/local/bin` or `/run/current-system/sw/bin`, and only if the program's real file is owned by root and not writable by group or others. `PATH` and the project folder are never searched (see EXP-01 in [SECURITY_AUDIT.md](SECURITY_AUDIT.md)).
+- **Never read:** handoff never reads the clipboard, so what you had copied before is replaced, not seen.
+- **Failure:** if no program is found, it fails or it takes longer than 20 seconds, the file is still saved and the message says `Warning: NOT copied to the clipboard` and why.
+- **Privacy risks you take on by copying:** the clipboard is shared by every program running as you, and many can read it. Clipboard history (Windows **Win+V**, clipboard managers) can keep the export after you paste it. Clipboard sync (Windows cloud clipboard, Apple Universal Clipboard, some Linux clipboard managers) can copy it to your other devices or to a cloud service. Turn these off, or don't use `copy`, if that matters for a given export.
+
 ## External communication
 
-None. The hook makes no network requests or model requests and uses no dependencies. `tests/security-test.js` checks this on every CI run by blocking network, socket and child-process calls. Installing with `npx github:…` downloads the repository from GitHub once.
+None. The hook makes no network requests or model requests and uses no dependencies. `tests/security-test.js` checks this on every CI run by blocking network, socket and child-process calls. With `copy`, the clipboard program is a local program; handoff itself sends nothing anywhere, but clipboard sync on your system may (see above). Installing with `npx github:…` downloads the repository from GitHub once.
 
 ## Redaction and its limits
 

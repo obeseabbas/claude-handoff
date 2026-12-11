@@ -60,6 +60,19 @@ handoff installs once for your user account, so it works in every project and wi
 | `/handoff clean` | The latest task, compact: prompts, assistant text, final subagent reports, a file inventory and the current report/status/doc files | Handing a task to ChatGPT or another AI |
 | `/handoff clean all` | The whole session, compact | Handing over a whole project session |
 
+**Copying to the clipboard (optional).** Add `copy` to any command to also copy the saved export to the clipboard, ready to paste: `/handoff copy`, `/handoff all copy`, `/handoff clean copy`, `/handoff clean all copy`. The file is saved exactly as without `copy`; then its full text (already redacted) is copied. Nothing is copied unless you add `copy`, and handoff never reads what is on your clipboard. If copying fails, the file is still saved and the message says why:
+
+| System | Program used | Notes |
+|---|---|---|
+| Windows | `%SystemRoot%\System32\clip.exe` | Line breaks become Windows line breaks (CRLF) on the clipboard; the text is otherwise identical. |
+| macOS | `/usr/bin/pbcopy` | |
+| Linux (Wayland) | `wl-copy` (package `wl-clipboard`) | Needs a graphical session. |
+| Linux (X11) | `xclip`, or else `xsel` | Needs a graphical session. |
+
+On Linux, the program must be installed in `/usr/bin`, `/bin`, `/usr/local/bin` or `/run/current-system/sw/bin`, owned by root and not writable by others; handoff never looks for it in `PATH` or the project folder. Over SSH or in WSL without a graphical session there is usually no clipboard, and you get a warning instead.
+
+> **Clipboard privacy.** Once copied, the export is outside handoff's control. Clipboard history (Windows **Win+V**, clipboard managers on Linux and macOS) can keep it after you paste, and clipboard sync (Windows cloud clipboard, Apple Universal Clipboard, some clipboard managers) can send it to your other devices or a cloud service. Other programs running as you can read the clipboard. Redaction is pattern-based, so read the export before you paste it anywhere.
+
 A *task* starts at the last prompt you typed and runs to the end of Claude's response. Tool results, background notifications, subagent reports and earlier `/handoff` commands never count as the start of a task.
 
 Files are saved as UTF-8 text in a `Claude Handoffs` folder on your Desktop:
@@ -77,6 +90,8 @@ Clean export: 318.1 KB (325,688 bytes)
 Original export: 5.3 MB (5,546,854 bytes)
 Reduction: 94.1%
 ```
+
+With `copy`, one more line says `Copied to the clipboard (…)`, or starts with `Warning: NOT copied to the clipboard:` and gives the reason.
 
 See [`examples/clean-export.txt`](examples/clean-export.txt) for a complete clean export of a synthetic five-agent task.
 
@@ -160,7 +175,7 @@ The installer:
 
 **What each mode includes:** see [Commands](#commands) and [What clean mode keeps](#what-clean-mode-keeps). Full modes include tool output verbatim. That covers command output, file contents Claude read, and web pages it fetched.
 
-**No network.** Exports make no network requests and no model requests, and they start no other programs. The one exception is on Windows: unless `HANDOFF_OUT_DIR` is set, each export reads the Desktop location from the registry with `reg.exe`, run by absolute path.
+**No network.** Exports make no network requests and no model requests. They start no other programs, with two exceptions, both run by absolute path with the export never passed as an argument or through a shell: on Windows, unless `HANDOFF_OUT_DIR` is set, each export reads the Desktop location from the registry with `reg.exe`; and with `copy`, the system clipboard program receives the export on its standard input.
 
 **Redaction has limits.** Known credential formats are replaced with `[REDACTED]`:
 - provider API keys and tokens
@@ -253,6 +268,7 @@ There are no dependencies to install. Every test runs in temporary folders with 
   - forged markers, malformed and adversarial input, and concurrent exports
   - installer ownership, failure and rollback
   - a check that no network, socket or child process is used during exports
+- **`tests/clipboard-test.js`:** the `copy` option: the parser, that nothing is started without `copy`, that the saved file's exact text reaches one trusted program by stdin with no shell, the failure warnings, and that a program planted in the project or `PATH` is never used. A preload stands in for the clipboard program, so the tests never touch your clipboard. `HANDOFF_TEST_REAL_CLIPBOARD=1` adds a real round trip on Windows and macOS (it overwrites your clipboard).
 
 There is also an optional end-to-end test, `tests/run-test.sh`. It needs the `claude` CLI and bash. It installs the working tree into a throwaway Claude config folder. It then drives real Claude Code sessions against `tests/mock-api.js`, a local stand-in for the Anthropic API that counts requests, and checks that all four commands make **zero** model requests.
 

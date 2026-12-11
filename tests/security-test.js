@@ -370,8 +370,8 @@ check("Hook matches only a whole /handoff command", () => {
   assert.strictEqual(m("/handoffs"), null);
   assert.strictEqual(m("/handoff-x"), null);
   assert.strictEqual(m("hello"), null);
-  assert.deepStrictEqual(m("  /HANDOFF  "), { all: false, clean: false });
-  assert.deepStrictEqual(m("/handoff clean all"), { all: true, clean: true });
+  assert.deepStrictEqual(m("  /HANDOFF  "), { all: false, clean: false, copy: false });
+  assert.deepStrictEqual(m("/handoff clean all"), { all: true, clean: true, copy: false });
   assert.strictEqual(m("/handoff please"), "usage");
 });
 
