@@ -940,7 +940,13 @@ function printPdf(htmlFile, { timeoutMs, browser = findBrowser() } = {}) {
       env: { ...withoutEnv(process.env, ["TMP", "TEMP", "TMPDIR"]), TMP: tmpDir, TEMP: tmpDir, TMPDIR: tmpDir },
     });
     if (r.error) return { ok: false, why: r.error.code === "ETIMEDOUT" ? `${browser.name} did not finish within ${Math.round(timeoutMs / 1000)} s` : `${browser.name} could not be run (${r.error.code || r.error.message})` };
-    if (!fs.existsSync(out)) return { ok: false, why: `${browser.name} exited with ${r.signal || "code " + r.status} without writing a PDF` };
+    if (!fs.existsSync(out)) {
+      // On Linux an abort at start-up is usually the browser refusing to run without its sandbox
+      // (for example Ubuntu restricting user namespaces for browsers without an AppArmor profile).
+      // handoff never turns the sandbox off.
+      const hint = r.signal === "SIGABRT" && process.platform === "linux" ? "; it probably could not start its security sandbox here (a browser installed from your distribution's or the vendor's package usually can)" : "";
+      return { ok: false, why: `${browser.name} exited with ${r.signal || "code " + r.status} without writing a PDF${hint}` };
+    }
     const pdf = fs.readFileSync(out);
     if (pdf.length < 64 || pdf.toString("latin1", 0, 5) !== "%PDF-" || !/%%EOF\s*$/.test(pdf.toString("latin1", pdf.length - 32))) return { ok: false, why: `${browser.name} wrote an incomplete PDF` };
     return { ok: true, pdf, browser: browser.name };

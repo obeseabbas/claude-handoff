@@ -25,6 +25,14 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
+      # pdf (v1.2.0): the runner image installs Google Chrome world-writable (mode 777), which
+      # handoff rightly refuses to run. Give it normal permissions so the Linux tests print with
+      # a normally installed Chrome (its sandbox stays on). CI-only; handoff itself is unchanged.
+      - name: Normal permissions for the runner's Google Chrome (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo chmod -R go-w /opt/google/chrome
+          ls -l /opt/google/chrome/chrome /opt/google/chrome/google-chrome /opt/google/chrome/chrome-sandbox
       - run: npm test
       # copy (v1.1.0): a real clipboard round trip on each runner (no personal clipboard here).
       # Linux runners have no graphical session: give the test a virtual X display and xclip

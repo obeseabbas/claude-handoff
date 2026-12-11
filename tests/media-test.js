@@ -476,9 +476,10 @@ check("pdf: no browser falls back to HTML and says so", () => {
   for (const d of [stale, recent]) { fs.mkdirSync(d); fs.writeFileSync(path.join(d, "export.html"), "x"); }
   const old = new Date(Date.now() - 3600000);
   fs.utimesSync(stale, old, old);
+  const canAge = fs.statSync(stale).mtimeMs < Date.now() - 1800000; // some Node versions cannot set a folder's time on Windows
   const r = run(s, "/handoff pdf", { env: withoutVars(env, []), trap: true });
   assert.ok(fs.existsSync(recent), "recent temporary folder kept");
-  assert.ok(!fs.existsSync(stale), "stale temporary folder removed (mtime " + (fs.existsSync(stale) ? new Date(fs.statSync(stale).mtimeMs).toISOString() : "-") + ", tmp " + s.tmp + ")");
+  if (canAge) assert.ok(!fs.existsSync(stale), "stale temporary folder removed (mtime " + (fs.existsSync(stale) ? new Date(fs.statSync(stale).mtimeMs).toISOString() : "-") + ", tmp " + s.tmp + ")");
   assert.ok(r.file.endsWith(".html"), r.reason);
   assert.match(r.reason, /PDF was NOT created/);
   assert.strictEqual(r.trap, "", "no process started");
