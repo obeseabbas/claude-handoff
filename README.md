@@ -64,14 +64,14 @@ handoff installs once for your user account, so it works in every project and wi
 
 | System | Program used | Notes |
 |---|---|---|
-| Windows | `%SystemRoot%\System32\clip.exe` | Line breaks become Windows line breaks (CRLF) on the clipboard; the text is otherwise identical. |
+| Windows | `%SystemRoot%\System32\clip.exe` | Every line break becomes a Windows line break (CRLF) on the clipboard; the text is otherwise identical. |
 | macOS | `/usr/bin/pbcopy` | |
 | Linux (Wayland) | `wl-copy` (package `wl-clipboard`) | Needs a graphical session. |
 | Linux (X11) | `xclip`, or else `xsel` | Needs a graphical session. |
 
-On Linux, the program must be installed in `/usr/bin`, `/bin`, `/usr/local/bin` or `/run/current-system/sw/bin`, owned by root and not writable by others; handoff never looks for it in `PATH` or the project folder. Over SSH or in WSL without a graphical session there is usually no clipboard, and you get a warning instead.
+On Linux, the program must be installed in `/usr/bin`, `/bin`, `/usr/local/bin` or `/run/current-system/sw/bin`, owned by root and not writable by others; handoff never looks for it in `PATH` or the project folder. In WSL or over SSH without a graphical session there is usually no clipboard, and you get a warning instead. Over SSH with X11 forwarding, the export is copied to the clipboard of the computer you connected from.
 
-> **Clipboard privacy.** Once copied, the export is outside handoff's control. Clipboard history (Windows **Win+V**, clipboard managers on Linux and macOS) can keep it after you paste, and clipboard sync (Windows cloud clipboard, Apple Universal Clipboard, some clipboard managers) can send it to your other devices or a cloud service. Other programs running as you can read the clipboard. Redaction is pattern-based, so read the export before you paste it anywhere.
+> **Clipboard privacy.** Once copied, the export is outside handoff's control. Clipboard history (Windows **Win+V**, clipboard managers on Linux and macOS) can keep it after you paste, and clipboard sync (Windows cloud clipboard, Apple Universal Clipboard, some clipboard managers) can send it to your other devices or a cloud service. Other programs running as you can read the clipboard, and on X11 so can any program with access to your display. Redaction is pattern-based, so read the export before you paste it anywhere.
 
 A *task* starts at the last prompt you typed and runs to the end of Claude's response. Tool results, background notifications, subagent reports and earlier `/handoff` commands never count as the start of a task.
 

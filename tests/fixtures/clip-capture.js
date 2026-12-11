@@ -15,7 +15,7 @@ cp.spawnSync = function (file, args, opts) {
   const input = Buffer.isBuffer(o.input) ? o.input : Buffer.from(String(o.input || ""), "utf8");
   fs.appendFileSync(process.env.HANDOFF_CLIP_LOG, JSON.stringify({
     file: String(file), args, shell: o.shell, stdio: o.stdio, cwd: o.cwd, timeout: o.timeout,
-    windowsHide: o.windowsHide, lang: o.env && o.env.LC_ALL, input: input.toString("base64"),
+    windowsHide: o.windowsHide, killSignal: o.killSignal, lang: o.env && o.env.LC_ALL, input: input.toString("base64"),
   }) + "\n");
   const mode = process.env.HANDOFF_CLIP_MODE || "ok";
   if (mode === "fail") return { status: 1, signal: null, output: [], pid: 1 };

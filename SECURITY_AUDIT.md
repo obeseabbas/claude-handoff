@@ -238,3 +238,16 @@ One more fresh agent, which had written none of the fixes, reviewed only the cha
 | **FR-5** | Info | The original full-block PEM rule takes about 2 s per MB of empty key headers. This is unchanged from 1.0.1 and linear. | No change. | n/a | Accepted |
 
 All five review rounds found something, so more issues may remain. That is why this document is not a statement that handoff is secure.
+
+## 1.1.0: clipboard (`copy`) review
+
+1.1.0 adds an optional `copy` argument that writes the saved export to the system clipboard. Claude Code's documentation has no hook field that shows a Copy button or touches the clipboard, so this is done by the hook itself. A fresh AI agent that had not written the code reviewed it for security regressions. **Verdict: GO.** It found no way for transcript content, project files, `PATH` or the export text to change which program runs, add arguments or reach a shell; the clipboard is never read; and without `copy` no program starts.
+
+| ID | Severity | Finding | Resolution | Test | Status |
+|---|---|---|---|---|---|
+| **CB-1** | Low | On timeout, the clipboard program got SIGTERM; one that ignored it could outlast the 20 s limit (still bounded by the 60 s hook timeout). | `killSignal: "SIGKILL"`. | `clipboard-test` (options) | Fixed |
+| **CB-2** | Low (docs) | The docs said only LF becomes CRLF on Windows; exports can contain CR and CRLF too. | Checked: `clip.exe` stores every line break (LF, CR, CRLF) as one CRLF. Docs reworded; the real round-trip test now includes CR and CRLF. | `clipboard-test` (real round trip) | Fixed |
+| **CB-3** | Info | The "characters" count counted UTF-16 units. | Counts characters (code points). | n/a | Fixed |
+| **CB-4** | Info (docs) | Over SSH with X11 forwarding the export goes to the client's clipboard; on X11 any program with display access can read it. | Both stated in README and SECURITY.md. | n/a | Fixed |
+| **CB-5** | Info (tests) | Linux CI had no graphical session, so the Linux program choice was never exercised. | CI runs the clipboard tests on Linux under a virtual X display with `xclip`, including a real round trip; Windows and macOS CI also run a real round trip. | CI | Fixed |
+| **CB-6** | Info | A root-relative `SystemRoot` (`\Windows`) was accepted. | Only a drive path (`C:\…`) is accepted; network and `\\?\` paths refused. | `clipboard-test` (program choice) | Fixed |

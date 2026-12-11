@@ -966,7 +966,7 @@ function clipboardProgram(env = process.env, platform = process.platform) {
   const utf8 = (t) => Buffer.from(t, "utf8");
   if (platform === "win32") {
     const root = env.SystemRoot || env.windir || "C:\\Windows";
-    if (!path.win32.isAbsolute(root) || isNetworkPath(root)) return { why: "the Windows folder (SystemRoot) is not a local absolute path" };
+    if (!/^[A-Za-z]:[\\/]/.test(root) || isNetworkPath(root)) return { why: "the Windows folder (SystemRoot) is not a local drive path" };
     const file = path.win32.join(root, "System32", "clip.exe");
     if (!fs.existsSync(file)) return { why: `${file} was not found` };
     // clip.exe takes UTF-16LE without a byte-order mark as Unicode text, unchanged.
@@ -1007,12 +1007,13 @@ function copyToClipboard(text) {
       shell: false,
       windowsHide: true,
       timeout: CLIP_TIMEOUT_MS,
+      killSignal: "SIGKILL", // a program that ignores SIGTERM must not outlast the timeout
       cwd: os.homedir(),
       env: { ...process.env, ...(prog.env || {}) },
     });
     if (r.error) return { ok: false, why: r.error.code === "ETIMEDOUT" ? `${prog.tool} did not finish within ${CLIP_TIMEOUT_MS / 1000} s` : `${prog.tool} could not be run (${r.error.code || r.error.message})` };
     if (r.status !== 0) return { ok: false, why: r.signal ? `${prog.tool} was stopped (${r.signal})` : `${prog.tool} exited with code ${r.status}` };
-    return { ok: true, tool: prog.tool, chars: text.length };
+    return { ok: true, tool: prog.tool, chars: [...text].length };
   } catch (err) {
     return { ok: false, why: `unexpected error (${err && err.message ? err.message : String(err)})` };
   }

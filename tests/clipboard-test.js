@@ -114,6 +114,7 @@ check("copy: the saved file's exact text goes to stdin of one trusted program (a
       assert.deepStrictEqual(c.stdio, ["pipe", "ignore", "ignore"]);
       assert.strictEqual(path.resolve(c.cwd), path.resolve(os.homedir()), "working folder is not the home folder");
       assert.ok(c.timeout > 0 && c.windowsHide === true);
+      assert.strictEqual(c.killSignal, "SIGKILL");
       assert.ok(!JSON.stringify(c.args).includes("lorem") && c.args.every((a) => a.length < 40), "export text in arguments");
       if (/pbcopy$/.test(c.file)) assert.strictEqual(c.lang, "en_US.UTF-8");
       if (/clip\.exe$/i.test(c.file)) assert.notStrictEqual(Buffer.from(c.input, "base64").readUInt16LE(0), 0xfeff, "BOM sent to clip.exe");
@@ -153,7 +154,7 @@ check("program choice: absolute system paths only; a planted program in the proj
   // Windows: always %SystemRoot%\System32\clip.exe; relative or network SystemRoot refused.
   const w = H.clipboardProgram({ SystemRoot: "C:\\Windows" }, "win32");
   if (WIN) assert.strictEqual(w.file.toLowerCase(), "c:\\windows\\system32\\clip.exe");
-  for (const bad of ["Windows", "\\\\host\\share", "//host/share", ".\\proj"]) assert.ok(!H.clipboardProgram({ SystemRoot: bad }, "win32").file, bad);
+  for (const bad of ["Windows", "\\Windows", "\\\\?\\C:\\Windows", "\\\\host\\share", "//host/share", ".\\proj"]) assert.ok(!H.clipboardProgram({ SystemRoot: bad }, "win32").file, bad);
   // Linux: no graphical session, nothing chosen; otherwise only CLIP_DIRS.
   assert.ok(/no graphical session/.test(H.clipboardProgram({}, "linux").why));
   const l = H.clipboardProgram({ DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" }, "linux");
@@ -202,7 +203,7 @@ check("usage message mentions copy; a typo is still blocked without exporting", 
 // reading back only what was just written. Overwrites your clipboard.
 check("real clipboard round trip (HANDOFF_TEST_REAL_CLIPBOARD=1 only)", () => {
   if (process.env.HANDOFF_TEST_REAL_CLIPBOARD !== "1") return "skip";
-  const text = "handoff clipboard test Ünïcödé 日本語 🙂\nline two\n" + "x".repeat(2 * 1024 * 1024) + "\nEND";
+  const text = "handoff clipboard test Ünïcödé 日本語 🙂\nline two\r\nCRLF line\rlone CR\n" + "x".repeat(2 * 1024 * 1024) + "\nEND";
   const c = H.copyToClipboard(text);
   assert.ok(c.ok, c.why);
   const read = WIN
@@ -211,7 +212,8 @@ check("real clipboard round trip (HANDOFF_TEST_REAL_CLIPBOARD=1 only)", () => {
       ? spawnSync("/usr/bin/pbpaste", [], { encoding: "utf8", maxBuffer: 64e6, env: { ...process.env, LC_ALL: "en_US.UTF-8" } }).stdout
       : spawnSync("xclip", ["-selection", "clipboard", "-out"], { encoding: "utf8", maxBuffer: 64e6 }).stdout || null; // test-only read-back
   if (read === null) return "skip";
-  assert.strictEqual(read, WIN ? text.replace(/\n/g, "\r\n") : text);
+  // clip.exe stores every line break (LF, CR or CRLF) as one CRLF.
+  assert.strictEqual(read, WIN ? text.replace(/\r\n|\r|\n/g, "\r\n") : text);
 });
 
 console.log(fail ? `${fail} CLIPBOARD CHECK(S) FAILED  (fixtures kept at ${tmp})` : `ALL clipboard-test CHECKS PASSED${skipped ? ` (${skipped} skipped)` : ""}`);
