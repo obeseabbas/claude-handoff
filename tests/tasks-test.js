@@ -128,6 +128,14 @@ check("parser: zero, negatives, decimals, signs, exponents, leading zeros, dupli
     assert.strictEqual(m(a), "usage", JSON.stringify(a));
   }
 });
+check("parser: surrounding spaces do not count towards the length limit; Unicode digits are explained", () => {
+  const m = (a) => H.detectMode({ hook_event_name: "UserPromptExpansion", command_name: "handoff", command_args: a });
+  assert.deepStrictEqual(m("clean" + " ".repeat(250)), { all: false, clean: true, copy: false });
+  assert.strictEqual(m("٣"), "usage");
+  const s = five();
+  assert.match(run(s, "٣").reason, /whole number from 1 to 9999/);
+  assert.match(run(s, "x".repeat(300)).reason, /too long/);
+});
 check("parser: a huge argument is refused at once (no per-word work)", () => {
   const t0 = Date.now();
   assert.strictEqual(H.detectMode({ hook_event_name: "UserPromptExpansion", command_name: "handoff", command_args: "9 ".repeat(5e6) }), "usage");
@@ -216,6 +224,27 @@ check("compaction: the summary is not a task, and ranges reach across the compac
   assert.match(two.text, /^Tasks: +2 of 2 requested$/m);
   const three = run(s, "3");
   assert.match(three.text, /^Tasks: +2 of 3 requested/m, "summary not counted");
+});
+check("built-in commands (/model, /compact, /clear) are never tasks, even if marked as typed; skill commands are", () => {
+  const cmd = (name) => `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>\n<command-args></command-args>`;
+  const s = makeSession((x) => {
+    x.prompt("TASK-A first");
+    x.say("a");
+    x.prompt(cmd("model"));
+    x.meta("<local-command-stdout>Set model to m</local-command-stdout>");
+    x.prompt(cmd("compact"));
+    x.compact();
+    x.prompt(cmd("clear"));
+    x.prompt(cmd("caveman"));
+    x.say("SKILL-RAN");
+    x.prompt("TASK-B second");
+    x.say("b");
+  });
+  const r = run(s, "3");
+  assert.match(r.text, /^Tasks: +3 of 3 requested$/m);
+  assert.ok(has(r.text, "TASK-A", "SKILL-RAN", "TASK-B"), "the skill command counts, the built-ins do not");
+  const two = run(s, "2");
+  assert.ok(lacks(two.text, "TASK-A") && has(two.text, "SKILL-RAN", "TASK-B"));
 });
 check("older transcripts without origin fields: the same counting", () => {
   const s = makeSession((x) => {
@@ -329,14 +358,14 @@ check("CLI: --tasks N, and --tasks with --all refused", () => {
   const r = spawnSync(process.execPath, [HANDOFF, "--transcript", s.tr, "--cwd", s.proj, "--out", s.out, "--tasks", "2"], { encoding: "utf8" });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.match(r.stdout, /_2tasks\.txt/);
-  for (const bad of [["--tasks", "0"], ["--tasks", "2.5"], ["--tasks", "2", "--all"]]) {
+  for (const bad of [["--tasks", "0"], ["--tasks", "2.5"], ["--tasks", "2", "--all"], ["--tasks"], ["--tasks=3"]]) {
     const b = spawnSync(process.execPath, [HANDOFF, "--transcript", s.tr, "--cwd", s.proj, "--out", s.out, ...bad], { encoding: "utf8" });
     assert.strictEqual(b.status, 1, bad.join(" "));
   }
 });
 
 // ---- the existing commands are unchanged -------------------------------------------------
-check("the 16 commands without a number give the same export as v1.2.0", () => {
+check("the 12 text, copy and html commands without a number give the same export as v1.2.0 (tags, times and sizes masked)", () => {
   // v1.2.0's source from git, when the repository has it.
   let ref = null;
   const dir = path.join(tmp, "v120");
@@ -344,7 +373,10 @@ check("the 16 commands without a number give the same export as v1.2.0", () => {
     fs.mkdirSync(dir);
     for (const f of ["handoff.js", "clean.js", "media.js"]) fs.writeFileSync(path.join(dir, f), execFileSync("git", ["show", `v1.2.0:src/${f}`], { cwd: ROOT, maxBuffer: 64 << 20 }));
     ref = path.join(dir, "handoff.js");
-  } catch { return "skip: v1.2.0 is not available from git here"; }
+  } catch (e) {
+    if (process.env.CI) throw new Error("v1.2.0 must be available from git in CI (checkout with fetch-depth: 0): " + e.message);
+    return "skip: v1.2.0 is not available from git here";
+  }
   const norm = (t, f) => t.replace(/#[0-9a-f]{8}\b/g, "#TAG").replace(/\d{4}-\d\d-\d\d \d\d-\d\d-\d\d/g, "TIME").replace(/^Exported: .*$/m, "Exported:").replace(/"Exported:[^"]*"/g, "").replace(f, "FILE");
   for (const fmt of ["", "copy", "html"]) for (const clean of ["", "clean"]) for (const all of ["", "all"]) {
     const a = [clean, all, fmt].filter(Boolean).join(" ");

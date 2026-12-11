@@ -141,16 +141,19 @@ const MAX_TASKS = 9999;
 let usageWhy = "";
 function parseArgs(args) {
   usageWhy = "";
-  const text = String(args || "");
-  if (text.length > 200) return "usage";
-  const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const text = String(args || "").trim();
+  if (text.length > 200) {
+    usageWhy = "The arguments are too long";
+    return "usage";
+  }
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   const mode = { all: false, clean: false, copy: false };
   for (const w of words) {
     if (w === "all" && !mode.all) mode.all = true;
     else if (w === "clean" && !mode.clean) mode.clean = true;
     else if (w === "copy" && !mode.copy) mode.copy = true;
     else if ((w === "html" || w === "pdf") && !mode.format) mode.format = w;
-    else if (/^[+-]?[\d.,]/.test(w)) {
+    else if (/^[+-]?[\p{Nd}.,]/u.test(w)) {
       // A number of tasks. Checked as text before conversion, so no size can overflow.
       if (mode.tasks) usageWhy = "Give at most one number of tasks";
       else if (/^[1-9]\d{0,3}$/.test(w)) { mode.tasks = Number(w); continue; }
@@ -185,8 +188,11 @@ function block(reason, opts = {}) {
   process.stdout.write(JSON.stringify(out));
 }
 
-function cliTasks(v, all) {
-  if (v === undefined) return undefined;
+function cliTasks(argv, all) {
+  if (argv.some((a) => /^--tasks=/.test(a))) throw new Error("write --tasks N, with a space");
+  const i = argv.indexOf("--tasks");
+  if (i < 0) return undefined;
+  const v = argv[i + 1];
   if (!/^[1-9]\d{0,3}$/.test(v)) throw new Error(`--tasks must be a whole number from 1 to ${MAX_TASKS}`);
   if (all) throw new Error("use either --all or --tasks, not both");
   return Number(v);
@@ -203,7 +209,7 @@ function cli(argv) {
       cwd: get("--cwd") || process.cwd(),
       all: argv.includes("--all"),
       clean: argv.includes("--clean"),
-      tasks: cliTasks(get("--tasks"), argv.includes("--all")),
+      tasks: cliTasks(argv, argv.includes("--all")),
       format: argv.includes("--pdf") ? "pdf" : argv.includes("--html") ? "html" : "txt",
       outDir: get("--out"),
     });
@@ -536,6 +542,8 @@ function textOf(content) {
     .join("\n");
 }
 
+const LOCAL_COMMAND_RE = /^\s*(?:<command-message>[^<]{0,200}<\/command-message>\s*)?<command-name>\s*\/?(?:clear|compact|autocompact|model|cost|usage|config|context|status|help|permissions|memory|resume|exit|quit|login|logout|doctor|theme|vim|effort|fast|output-style|statusline|terminal-setup|hooks|agents|mcp|plugins?|ide|export|rename|rewind|upgrade|release-notes|privacy-settings|add-dir|bashes|todos|tasks|keybindings|sandbox|remote-control)\s*<\/command-name>/i;
+
 function isHandoffText(t) {
   return HANDOFF_COMMAND_RE.test(t || "");
 }
@@ -549,6 +557,9 @@ function isGenuinePrompt(e) {
   const t = textOf(c);
   if (isHandoffText(t)) return false;
   if (/^\s*<(bash-input|bash-stdout|bash-stderr|local-command-)/.test(t)) return false; // user shell / local command output
+  // Built-in commands that only change the session (not a request for work), even if a future
+  // Claude Code marks them as typed by the user. Skill and custom commands still count.
+  if (LOCAL_COMMAND_RE.test(t)) return false;
   if (e.origin && e.origin.kind) return e.origin.kind === "human";
   const s = t.trimStart();
   if (!s && !(Array.isArray(c) && c.length)) return false;

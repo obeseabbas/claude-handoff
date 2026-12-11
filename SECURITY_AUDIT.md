@@ -281,3 +281,15 @@ Before release, a second fresh agent reviewed the PDF browser launch, the scratc
 | **FR-7** | Info | Browsers bind UDP 5353 (mDNS) outside the proxy and resolver rules; Edge's IPv6 probe does a UDP `connect()` to an IP literal (sends nothing). Neither carries export content. | Documented as a limit of the flags. | — | Accepted |
 
 Accepted and documented: ICC profiles are kept (their description text included); the PDF's metadata contains the title and the browser's user-agent string; an `html` export stopped by the hook time limit can leave a partial `.html` in the output folder (the linear text pass and deadlines make this unlikely); the browser is a large program that parses the HTML (escaped, script-free, CSP-restricted, sandbox on); an enterprise browser policy can override the command-line flags.
+
+## 1.3.0: task ranges (`/handoff N`) review
+
+1.3.0 adds an optional number of tasks. A fresh AI agent that had not written the code reviewed it (not a third-party audit) against the requirements: argument parsing, the backward scan over typed prompts, queued prompts, compaction, earlier `/handoff` commands, subagents across the range boundary, clean-mode coverage, and unchanged behaviour without a number (it compared the 8 text/html combinations with `main` on a richer synthetic session). **Verdict GO; no Critical or High findings.**
+
+| ID | Severity | Finding | Resolution | Test | Status |
+|---|---|---|---|---|---|
+| **TR-1** | Medium (conditional) | `isGenuinePrompt` trusts `origin.kind: "human"` before rejecting `<command-name>` text, so a built-in command such as `/model` or `/compact` recorded with that origin would count as a task. Checked locally against real transcripts (read on the user's machine only): built-in commands are recorded without an origin and were already not counted; typed skill commands carry `human` and rightly count. | Built-in session commands (`/model`, `/compact`, `/clear`, `/config` …) are never tasks, whatever their origin; skill and custom commands still are. | `tasks-test` (built-in commands) | Fixed |
+| **TR-2** | Low | The comparison with 1.2.0 would be skipped in CI (shallow checkout, no tags), and the changelog said "16 commands, byte for byte" for a 12-command comparison with tags, times and sizes masked. | CI checks out with `fetch-depth: 0`; the test fails instead of skipping in CI; wording corrected. | `tasks-test` (comparison with v1.2.0) | Fixed |
+| **TR-3** | Low | CLI: `--tasks` with no value, or `--tasks=3`, was ignored and the default export ran. | Both are errors. | `tasks-test` (CLI) | Fixed |
+| **TR-4** | Info | The 200-character limit counted surrounding spaces (a small change from 1.2.0); oversized input and Unicode digits got no explanation. | Trimmed before the check; both explained. | `tasks-test` (parser) | Fixed |
+| **TR-5** | Info | Docs: "a message you send while Claude is working" is only part of the task when Claude reads it mid-turn; the file name carries the count exported, not the count asked for. | Wording corrected. | — | Fixed |
