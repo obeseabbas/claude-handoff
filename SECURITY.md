@@ -132,7 +132,7 @@ Only when you add `html` or `pdf`. The text is the same redacted export as the `
 
 ## External communication
 
-None. The hook makes no network requests or model requests and uses no dependencies. `tests/security-test.js` checks this on every CI run by blocking network, socket and child-process calls, and `tests/media-test.js` does the same for HTML exports. With `copy`, the clipboard program is a local program; handoff itself sends nothing anywhere, but clipboard sync on your system may (see above). With `pdf`, the browser's network stack is disabled as described above, with the limits described there (Edge only on request). Installing with `npx github:…` downloads the repository from GitHub once.
+None from handoff itself. The hook makes no network requests or model requests and uses no dependencies. `tests/security-test.js` checks this on every CI run by blocking network, socket and child-process calls, and `tests/media-test.js` does the same for HTML exports. With `copy`, the clipboard program is a local program; handoff itself sends nothing anywhere, but clipboard sync on your system may (see above). With `pdf`, the browser's network stack is disabled as described above, with the limits described there (Edge only on request). Installing with `npx github:…` downloads the repository from GitHub once.
 
 ## Redaction and its limits
 
@@ -180,6 +180,6 @@ It occasionally redacts harmless text, such as a sentence beginning "Password: m
 
 - **Same-named npm package.** `npx claude-handoff` and `npm i -g claude-handoff` install an unrelated npm package with the same name. Always use the `github:` form.
 - **Pin a commit SHA.** `npx github:obeseabbas/claude-handoff#<tag>` installs that tag. A full commit SHA is safer, because it cannot be moved.
-- **Check the files.** Each release page lists the SHA-256 hashes of `src/*.js` and attaches them as `SHA256SUMS.txt`. To check the source before running anything, download it at the full commit SHA, read the three files in `src/`, compare their hashes, then run `node src/install.js`. The README's [Inspecting before you install](README.md#inspecting-before-you-install) gives the exact steps.
-- **Network.** Installing with `npx github:…` downloads the repository from GitHub; that is the only network activity. The installer, the hook and every export run locally, with no network requests and no model requests.
+- **Check the files.** Each release page lists the SHA-256 hashes of `src/*.js` and attaches them as `SHA256SUMS.txt`. To check the source before running anything, download it at the full commit SHA, read the files in `src/`, compare their hashes, then run `node src/install.js`. The README's [Inspecting before you install](README.md#inspecting-before-you-install) gives the exact steps.
+- **Network.** Installing with `npx github:…` downloads the repository from GitHub. The installer, the hook and every export run locally; handoff makes no network requests and no model requests. With `pdf`, the browser that prints the file has its network stack blocked, with the limits described under Images (`html` and `pdf`).
 - **Requirements:** Claude Code 2.1.299 or later, and Node.js 18 or later.

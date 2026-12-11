@@ -47,7 +47,7 @@ npx github:obeseabbas/claude-handoff#aee32ada665f9ec815747f5348607da8a3080fe9
 
 **3. Inspect before you install.** Download, read and check the source, then run the installer yourself. See [Inspecting before you install](#inspecting-before-you-install).
 
-**Network use.** Installing with `npx` downloads the repository from GitHub; that download is the only network activity. The installer itself, the hook and every export run locally: they make no network requests and no model requests.
+**Network use.** Installing with `npx` downloads the repository from GitHub. The installer itself, the hook and every export run locally: handoff makes no network requests and no model requests. With `pdf`, an installed browser prints the file with its network requests blocked, within the limits described under [Multimedia exports](#multimedia-exports-images-in-one-file).
 
 Then type `/handoff` in Claude Code. If an already-open session doesn't recognise it, start a new session.
 
@@ -68,7 +68,8 @@ handoff installs once for your user account, so it works in every project and wi
 - Only prompts you typed count as tasks. Tool results, subagent and background-task notifications, system messages, skill expansions, compaction summaries, built-in commands such as `/model`, `/compact` and `/clear`, and earlier `/handoff` commands do not; a skill or custom command you type does. A message Claude reads in the middle of its work (a queued message) belongs to the task it was working on, so it is never counted twice; a message sent after Claude finished is a new task.
 - A subagent launched before the range that reports inside it: its report is included (clean and full); its working transcript is included only when it was launched inside the range, as with `/handoff`.
 - If the session has fewer than N tasks, you get all of them, and the export and the message say how many (`Tasks: 2 of 5 requested (only 2 in this session)`). The file name carries the number of tasks actually exported (`…_3tasks_clean.txt`).
-- The number must be a whole number from 1 to 9999, written with digits. `all` and a number cannot be combined (`all` already means every task). Without a number, every command works exactly as before.
+- The number must be a whole number from 1 to 9999, written with digits. Refused, with an explanation: `0`, negative numbers, decimals, `+3`, `03`, two numbers (`/handoff 2 3`), and `all` with a number (`/handoff all 3`: `all` already means every task). Without a number, every command works exactly as before.
+- A number works with `clean`, `copy`, `html` and `pdf`, in any order: `/handoff 2`, `/handoff 3 clean`, `/handoff clean 3 copy`, `/handoff html 4`, `/handoff clean 5 pdf`. The same limits apply as without a number: redaction is pattern-based and can miss secrets, images are not redacted, and the clipboard and PDF limits below are unchanged. A longer range simply contains more of them, so check the export before you share it.
 
 **Copying to the clipboard (optional).** Add `copy` to any command to also copy the saved export to the clipboard, ready to paste: `/handoff copy`, `/handoff all copy`, `/handoff clean copy`, `/handoff clean all copy`. The file is saved exactly as without `copy`; then its full text (already redacted) is copied. Nothing is copied unless you add `copy`, and handoff never reads what is on your clipboard. If copying fails, the file is still saved and the message says why:
 
@@ -218,7 +219,7 @@ The installer:
 
 **What each mode includes:** see [Commands](#commands) and [What clean mode keeps](#what-clean-mode-keeps). Full modes include tool output verbatim. That covers command output, file contents Claude read, and web pages it fetched.
 
-**No network.** Exports make no network requests and no model requests. They start no other programs, with three exceptions, all run by absolute path and never through a shell: on Windows, unless `HANDOFF_OUT_DIR` is set, each export reads the Desktop location from the registry with `reg.exe`; with `copy`, the system clipboard program receives the export on its standard input; and with `pdf`, a browser from its standard install location prints the export, with a temporary empty profile and every network request made to fail (tested at operating-system level: with Chrome the browser opens no connection; Microsoft Edge is used only on request, because its Microsoft account sign-in can connect to Microsoft). HTML exports contain no scripts and no external references, and a Content Security Policy blocks anything but the embedded images and the page's own style.
+**No network.** Exports make no network requests and no model requests. They start no other programs, with three exceptions, all run by absolute path and never through a shell: on Windows, unless `HANDOFF_OUT_DIR` is set, each export reads the Desktop location from the registry with `reg.exe`; with `copy`, the system clipboard program receives the export on its standard input; and with `pdf`, a browser from its standard install location prints the export, with a temporary empty profile and every request made through the browser's own network stack made to fail (tested at operating-system level: with Chrome the browser opens no connection; Microsoft Edge is used only on request, because its Microsoft account sign-in can connect to Microsoft). HTML exports contain no scripts and no external references, and a Content Security Policy blocks anything but the embedded images and the page's own style.
 
 **Redaction has limits.** Known credential formats are replaced with `[REDACTED]`:
 - provider API keys and tokens
@@ -252,7 +253,7 @@ Nothing below runs any downloaded code until the last step.
 
    Without git, download `https://github.com/obeseabbas/claude-handoff/archive/<full commit SHA>.zip` and unpack it.
 
-2. **Read** `src/install.js`, `src/handoff.js` and `src/clean.js`. They use only Node's standard library; there are no dependencies.
+2. **Read** `src/install.js`, `src/handoff.js`, `src/clean.js` and `src/media.js`. They use only Node's standard library; there are no dependencies.
 
 3. **Verify the checksums** against `SHA256SUMS.txt` on the release page:
 

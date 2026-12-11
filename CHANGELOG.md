@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 — unreleased
+## 1.3.0 — 2026-12-11
 
 - **New: task ranges.** Add a number to any command to export the latest N tasks instead of only the latest one: `/handoff 3`, `/handoff clean 3`, `/handoff clean 3 copy`, `/handoff clean 5 pdf`, in any word order.
   - A task starts at a prompt you typed (the same rule as before): tool results, notifications, system messages, skill expansions, compaction summaries and earlier `/handoff` commands do not count, and a message Claude reads in the middle of its work (a queued message) belongs to the task it was working on. Built-in commands such as `/model`, `/compact` and `/clear` are never tasks; skill and custom commands you type are.
