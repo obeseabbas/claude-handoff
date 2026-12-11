@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 — unreleased
+## 1.2.0 — 2026-12-11
 
 - **New: `html` and `pdf`.** Add `html` or `pdf` to any command (`/handoff html`, `/handoff clean all pdf`, …) to export one file with the session's images embedded where they occurred, instead of a `.txt` file. The eight existing commands are unchanged.
   - Images: those you pasted or attached, screenshots and images from tool results, and image files Claude sent you (from the project folder or the current session's scratchpad folder only). Captions give the source, tool, file name, time, size and dimensions. Missing or disallowed files are listed with the reason.
@@ -11,7 +11,8 @@
   - Every multimedia export warns that images are not redacted.
 - **Memory:** transcripts are now read line by line and request bookkeeping records are skipped, so large sessions use far less memory (a synthetic 402 MB session: about 1.5 GB → 0.5 GB peak) in every mode.
 - The skill's argument hint is now `[clean] [all] [copy | html | pdf]`.
-- Tests: `tests/media-test.js`; benchmark `tests/media-bench.js`; sample exports in `examples/`.
+- **Security:** two fresh AI agents reviewed the image code before release (not a third-party audit). No Critical or High findings; IMG-1 to IMG-7 and FR-1 to FR-6 are fixed, FR-7 is documented (see SECURITY_AUDIT.md). Because of FR-1, Microsoft Edge prints only with `HANDOFF_PDF_ALLOW_EDGE=1`.
+- Tests: `tests/media-test.js`; benchmark `tests/media-bench.js`; sample exports in `examples/`. A test watches, at operating-system level, every connection the browser opens while printing.
 
 ## 1.1.0 — 2026-12-11
 
