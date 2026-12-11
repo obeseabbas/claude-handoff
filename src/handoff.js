@@ -61,7 +61,8 @@ function main() {
   if (mode === "usage") {
     // No suppressOriginalPrompt here: the typed text is shown back, so nothing is lost.
     return block(
-      "Usage: /handoff (latest task) | /handoff all (entire session) | /handoff clean (latest task, compact) | /handoff clean all (entire session, compact). Add copy to any of these to also copy the export to the clipboard, or html or pdf to export one file with the session's images instead of text (copy cannot be combined with html or pdf).",
+      (usageWhy ? usageWhy + ".\n" : "") +
+      "Usage: /handoff (latest task) | /handoff N (the latest N tasks, for example /handoff 3) | /handoff all (entire session) | /handoff clean (latest task, compact) | /handoff clean N | /handoff clean all (entire session, compact). Add copy to any of these to also copy the export to the clipboard, or html or pdf to export one file with the session's images instead of text (copy cannot be combined with html or pdf). The words and the number can be in any order.",
       { keepPrompt: true }
     );
   }
@@ -73,6 +74,7 @@ function main() {
       sessionId: input.session_id,
       all: mode.all,
       clean: mode.clean,
+      tasks: mode.tasks,
       format: mode.format || "txt",
     });
     // Only when asked for (`copy`): the saved file's exact text, after the file is written.
@@ -83,11 +85,21 @@ function main() {
   }
 }
 
+// "Tasks: 3 (the latest 3)" or "Tasks: 2 of 5 requested (only 2 in this session)", only when a
+// number was given.
+function taskNote(r) {
+  if (!r.tasksRequested) return "";
+  const n = r.taskCount;
+  return r.tasksRequested > n
+    ? `\nTasks: ${n} of ${r.tasksRequested} requested (only ${n} in this session)`
+    : `\nTasks: ${n} (the latest ${n === 1 ? "task" : n})`;
+}
+
 function resultMessage(r) {
   if (r.media) return mediaMessage(r);
   const sync = (r.synced ? "\nNote: this folder looks cloud-synced, so the export may be uploaded. Set HANDOFF_OUT_DIR to keep exports local." : "") + copyNote(r.copy);
-  if (!r.clean) return `${r.file}\n${formatSize(r.bytes)}${sync}`;
-  const head = `${r.file}\nClean export: ${formatSize(r.bytes)}\nOriginal export: ${formatSize(r.fullBytes)}\n`;
+  if (!r.clean) return `${r.file}${taskNote(r)}\n${formatSize(r.bytes)}${sync}`;
+  const head = `${r.file}${taskNote(r)}\nClean export: ${formatSize(r.bytes)}\nOriginal export: ${formatSize(r.fullBytes)}\n`;
   if (r.fullBytes && r.bytes <= r.fullBytes) return head + `Reduction: ${(100 * (1 - r.bytes / r.fullBytes)).toFixed(1)}%${sync}`;
   const more = r.fullBytes ? (100 * (r.bytes / r.fullBytes - 1)).toFixed(1) : "100.0";
   return head + `Reduction: none (clean is ${more}% larger: its section headers and any project status/documentation files it adds outweigh what it leaves out)${sync}`;
@@ -112,7 +124,7 @@ function imageSummary(s, omitted) {
 
 function mediaMessage(r) {
   const m = r.media, s = m.stats;
-  const lines = [r.file, formatSize(r.bytes)];
+  const lines = [r.file + taskNote(r), formatSize(r.bytes)];
   lines.push(`Images: ${imageSummary(s, m.omitted)}`);
   if (s.truncated) lines.push("Warning: the export was cut short by the time limit; the file says where it stops.");
   if (m.format === "pdf") lines.push(m.pdf.ok ? `PDF printed with ${m.pdf.browser} (offline, temporary profile).` : `Warning: the PDF was NOT created: ${m.pdf.why}. The HTML version was saved instead (open it in a browser and print it to PDF).`);
@@ -121,20 +133,36 @@ function mediaMessage(r) {
   return lines.join("\n");
 }
 
-// Returns null (not /handoff), "usage" (bad arguments) or { all, clean, copy } (plus format
-// "html" or "pdf" when asked for). Each word may appear once, in any order; copy, html and
-// pdf exclude each other.
+// Returns null (not /handoff), "usage" (bad arguments; usageWhy may say why) or
+// { all, clean, copy } (plus format "html" or "pdf", and tasks N, when asked for). Each word
+// may appear once, in any order; copy, html and pdf exclude each other; a number of tasks
+// (1 to MAX_TASKS, digits only) excludes all.
+const MAX_TASKS = 9999;
+let usageWhy = "";
 function parseArgs(args) {
-  const words = String(args || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  usageWhy = "";
+  const text = String(args || "");
+  if (text.length > 200) return "usage";
+  const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const mode = { all: false, clean: false, copy: false };
   for (const w of words) {
     if (w === "all" && !mode.all) mode.all = true;
     else if (w === "clean" && !mode.clean) mode.clean = true;
     else if (w === "copy" && !mode.copy) mode.copy = true;
     else if ((w === "html" || w === "pdf") && !mode.format) mode.format = w;
-    else return "usage";
+    else if (/^[+-]?[\d.,]/.test(w)) {
+      // A number of tasks. Checked as text before conversion, so no size can overflow.
+      if (mode.tasks) usageWhy = "Give at most one number of tasks";
+      else if (/^[1-9]\d{0,3}$/.test(w)) { mode.tasks = Number(w); continue; }
+      else usageWhy = `The number of tasks must be a whole number from 1 to ${MAX_TASKS}, written with digits only (not "${w.slice(0, 20)}")`;
+      return "usage";
+    } else return "usage";
   }
   if (mode.format && mode.copy) return "usage";
+  if (mode.all && mode.tasks) {
+    usageWhy = "Use either all (the entire session) or a number of tasks, not both";
+    return "usage";
+  }
   return mode;
 }
 
@@ -157,6 +185,13 @@ function block(reason, opts = {}) {
   process.stdout.write(JSON.stringify(out));
 }
 
+function cliTasks(v, all) {
+  if (v === undefined) return undefined;
+  if (!/^[1-9]\d{0,3}$/.test(v)) throw new Error(`--tasks must be a whole number from 1 to ${MAX_TASKS}`);
+  if (all) throw new Error("use either --all or --tasks, not both");
+  return Number(v);
+}
+
 function cli(argv) {
   const get = (k) => {
     const i = argv.indexOf(k);
@@ -168,6 +203,7 @@ function cli(argv) {
       cwd: get("--cwd") || process.cwd(),
       all: argv.includes("--all"),
       clean: argv.includes("--clean"),
+      tasks: cliTasks(get("--tasks"), argv.includes("--all")),
       format: argv.includes("--pdf") ? "pdf" : argv.includes("--html") ? "html" : "txt",
       outDir: get("--out"),
     });
@@ -182,7 +218,7 @@ function cli(argv) {
 // Export
 // ---------------------------------------------------------------------------------------
 
-function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir, format = "txt" }) {
+function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir, tasks, format = "txt" }) {
   const media = format === "html" || format === "pdf" ? require("./media") : null;
   if (!transcriptPath || !fs.existsSync(transcriptPath)) {
     throw new Error(`transcript not found: ${transcriptPath || "(none given)"}`);
@@ -191,18 +227,28 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir, for
   sessionId = sessionId || path.basename(transcriptPath, ".jsonl");
   const subagents = loadSubagents(transcriptPath);
 
-  // Pick the slice to export.
-  let start = 0;
+  // Pick the slice to export: from the Nth most recent prompt the user typed (N = tasks, 1 by
+  // default) to the end. Only typed prompts start a task (isGenuinePrompt): not tool results,
+  // notifications, system or compaction entries, skill expansions or earlier /handoff
+  // commands. A prompt queued while Claude was working is recorded once, inside the task it
+  // joined, so it is never counted as a task of its own. With fewer than N, all are exported.
+  let start = 0, taskCount = null;
+  if (all && tasks) throw new Error("use either all or a number of tasks, not both");
+  if (tasks !== undefined && !(Number.isInteger(tasks) && tasks >= 1 && tasks <= MAX_TASKS)) throw new Error(`the number of tasks must be from 1 to ${MAX_TASKS}`);
   if (!all) {
+    const want = tasks || 1;
     start = -1;
-    for (let i = entries.length - 1; i >= 0; i--) {
+    taskCount = 0;
+    for (let i = entries.length - 1; i >= 0 && taskCount < want; i--) {
       if (isGenuinePrompt(entries[i])) {
         start = i;
-        break;
+        taskCount++;
       }
     }
     if (start < 0) throw new Error("no user prompt found in this session yet");
   }
+  const tasksRequested = tasks || null;
+  const taskWord = (n) => `${n} task${n === 1 ? "" : "s"}`;
   const slice = entries.slice(start);
   const startTs = firstTimestamp(slice);
   const endTs = lastTimestamp(slice);
@@ -238,7 +284,8 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir, for
   const project = projectName(cwd, entries);
   const header = [
     "CLAUDE CODE HANDOFF",
-    `Mode:        ${all ? "entire session" : "latest task"} (/handoff${all ? " all" : ""}${media ? " " + format : ""})`,
+    `Mode:        ${all ? "entire session" : tasksRequested ? "latest " + taskWord(taskCount) : "latest task"} (/handoff${all ? " all" : ""}${tasksRequested ? " " + tasksRequested : ""}${media ? " " + format : ""})`,
+    ...(tasksRequested ? [`Tasks:       ${taskCount} of ${tasksRequested} requested${taskCount < tasksRequested ? ` (only ${taskCount} in this session)` : ""}`] : []),
     `Project:     ${oneLine(project)}`,
     `Directory:   ${oneLine(cwd)}`,
     `Session:     ${oneLine(sessionId)}`,
@@ -269,7 +316,7 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir, for
     fullBytes = Buffer.byteLength(text, "utf8");
     text = redactExport(
       require("./clean").buildClean({
-        entries, slice, subagents, all, cwd, project, sessionId, transcriptPath, startTs, endTs, format: media ? format : null,
+        entries, slice, subagents, all, cwd, project, sessionId, transcriptPath, startTs, endTs, format: media ? format : null, tasksRequested, taskCount,
         helpers: { readJsonl, textOf, renderBlocks, isGenuinePrompt, isHandoffText, bar, formatSize, readProjectFile, isNetworkPath, markerNote, oneLine, tag: TAG, media: collector, mediaLib: media },
       })
     );
@@ -281,10 +328,11 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir, for
   if (!outDir && !process.env.HANDOFF_OUT_DIR && process.platform !== "win32") {
     try { const st = fs.statSync(dir); if (st.uid === process.getuid() && st.mode & 0o077) fs.chmodSync(dir, 0o700); } catch {}
   }
-  const base = `${safeName(project)}_${stamp(new Date())}${all ? "_all" : ""}${clean ? "_clean" : ""}`;
-  if (media) return writeMediaExport({ media, format, dir, base, text, collector, project, clean, omitted: collector.omitted || 0 });
+  const base = `${safeName(project)}_${stamp(new Date())}${all ? "_all" : ""}${tasksRequested ? "_" + taskWord(taskCount).replace(" ", "") : ""}${clean ? "_clean" : ""}`;
+  const tasksInfo = { tasksRequested, taskCount: tasksRequested ? taskCount : undefined };
+  if (media) return { ...writeMediaExport({ media, format, dir, base, text, collector, project, clean, omitted: collector.omitted || 0 }), ...tasksInfo };
   const file = writeUnique(dir, base, text);
-  return { file, bytes: fs.statSync(file).size, clean: !!clean, fullBytes, synced: looksCloudSynced(file) };
+  return { file, bytes: fs.statSync(file).size, clean: !!clean, fullBytes, synced: looksCloudSynced(file), ...tasksInfo };
 }
 
 const IMAGE_WARNING = "Text that looks like a credential is redacted, but pictures are embedded as they are: screenshots and images may show passwords, keys, tokens or personal information. Check them before sharing this file.";

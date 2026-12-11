@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0 — unreleased
+
+- **New: task ranges.** Add a number to any command to export the latest N tasks instead of only the latest one: `/handoff 3`, `/handoff clean 3`, `/handoff clean 3 copy`, `/handoff clean 5 pdf`, in any word order.
+  - A task starts at a prompt you typed (the same rule as before): tool results, notifications, system messages, skill expansions, compaction summaries and earlier `/handoff` commands do not count, and a queued message belongs to the task it joined.
+  - Fewer tasks than asked for: all of them are exported, and the count says so. The count is in the export's header (`Tasks:`), its file name (`_3tasks`) and the message.
+  - Only whole numbers from 1 to 9999 written with digits; zero, negatives, decimals, signs, leading zeros, two numbers, and `all` with a number are refused with an explanation.
+  - Clean mode's file inventory, report files, subagent reports and image selection cover the whole range.
+- Without a number, all 16 commands produce the same export as 1.2.0 (tested byte for byte).
+- The skill's argument hint is now `[clean] [all | N] [copy | html | pdf]`; the CLI takes `--tasks N`.
+- Tests: `tests/tasks-test.js`.
+
 ## 1.2.0 — 2026-12-11
 
 - **New: `html` and `pdf`.** Add `html` or `pdf` to any command (`/handoff html`, `/handoff clean all pdf`, …) to export one file with the session's images embedded where they occurred, instead of a `.txt` file. The eight existing commands are unchanged.

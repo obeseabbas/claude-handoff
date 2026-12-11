@@ -62,6 +62,14 @@ handoff installs once for your user account, so it works in every project and wi
 | `/handoff clean` | The latest task, compact: prompts, assistant text, final subagent reports, a file inventory and the current report/status/doc files | Handing a task to ChatGPT or another AI |
 | `/handoff clean all` | The whole session, compact | Handing over a whole project session |
 
+**More than one task (optional).** Add a number to export the latest N tasks: `/handoff 3`, `/handoff clean 3`, `/handoff clean 3 copy`, `/handoff clean 5 pdf`. The words and the number can be in any order.
+
+- The export starts at the Nth most recent prompt you typed and runs to the end, in order: every prompt, reply, tool call, subagent report, file and image the chosen mode keeps for that range. Clean mode's file inventory, report files and image selection cover the whole range.
+- Only prompts you typed count as tasks. Tool results, subagent and background-task notifications, system messages, skill expansions, compaction summaries and earlier `/handoff` commands do not. A message you send while Claude is still working (a queued message) belongs to the task it joined, so it is never counted twice.
+- A subagent launched before the range that reports inside it: its report is included (clean and full); its working transcript is included only when it was launched inside the range, as with `/handoff`.
+- If the session has fewer than N tasks, you get all of them, and the export and the message say how many (`Tasks: 2 of 5 requested (only 2 in this session)`). The number is in the file name too (`…_3tasks_clean.txt`).
+- The number must be a whole number from 1 to 9999, written with digits. `all` and a number cannot be combined (`all` already means every task). Without a number, every command works exactly as before.
+
 **Copying to the clipboard (optional).** Add `copy` to any command to also copy the saved export to the clipboard, ready to paste: `/handoff copy`, `/handoff all copy`, `/handoff clean copy`, `/handoff clean all copy`. The file is saved exactly as without `copy`; then its full text (already redacted) is copied. Nothing is copied unless you add `copy`, and handoff never reads what is on your clipboard. If copying fails, the file is still saved and the message says why:
 
 | System | Program used | Notes |
@@ -125,7 +133,7 @@ Original export: 5.3 MB (5,546,854 bytes)
 Reduction: 94.1%
 ```
 
-With `copy`, one more line says `Copied to the clipboard (…)`, or starts with `Warning: NOT copied to the clipboard:` and gives the reason. With `html` or `pdf`, the message gives the size, the number of images embedded, repeated, unavailable and left out, whether the PDF was printed, and the image warning.
+With a number of tasks, the line after the file name says how many tasks were exported (`Tasks: 3 (the latest 3)`, or `Tasks: 2 of 5 requested (only 2 in this session)`). With `copy`, one more line says `Copied to the clipboard (…)`, or starts with `Warning: NOT copied to the clipboard:` and gives the reason. With `html` or `pdf`, the message gives the size, the number of images embedded, repeated, unavailable and left out, whether the PDF was printed, and the image warning.
 
 See [`examples/clean-export.txt`](examples/clean-export.txt) for a complete clean export of a synthetic five-agent task.
 
@@ -314,7 +322,7 @@ There is also an optional end-to-end test, `tests/run-test.sh`. It needs the `cl
 You can also export any transcript directly:
 
 ```sh
-node src/handoff.js --transcript <session.jsonl> [--all] [--clean] [--html | --pdf] [--cwd <project dir>] [--out <dir>]
+node src/handoff.js --transcript <session.jsonl> [--all | --tasks N] [--clean] [--html | --pdf] [--cwd <project dir>] [--out <dir>]
 ```
 
 ## Contributing

@@ -68,6 +68,16 @@ NEW3=$(ls -t "$OUT" | head -1)
 grep -q "STEP2" "$OUT/$NEW3" && grep -q "All done. Final answer" "$OUT/$NEW3" && ok "repeat /handoff still exports the STEP2 task" || bad "repeat /handoff used a /handoff as boundary"
 [ "$(grep -c /v1/messages "$LOG")" = "$after" ] && ok "still no model requests" || bad "model request on repeat"
 
+# Task ranges (v1.3.0): the session has two typed prompts and two earlier /handoff commands.
+claude -p --model claude-sonnet-5-5 --resume "$SID" "/handoff 2" < /dev/null > h7.txt 2>&1; echo "--- /handoff 2 printed:"; cat h7.txt
+claude -p --model claude-sonnet-5-5 --resume "$SID" "/handoff clean 5 html" < /dev/null > h8.txt 2>&1; echo "--- /handoff clean 5 html printed:"; cat h8.txt
+claude -p --model claude-sonnet-5-5 --resume "$SID" "/handoff all 3" < /dev/null > h9.txt 2>&1; echo "--- /handoff all 3 printed:"; cat h9.txt
+[ "$(grep -c /v1/messages "$LOG")" = "$after" ] && ok "no model request during the task-range commands" || bad "model request during task ranges"
+T2=$(ls "$OUT" | grep '_2tasks\.txt$' | head -1)
+[ -n "$T2" ] && grep -q "STEP1: create" "$OUT/$T2" && grep -q "STEP2" "$OUT/$T2" && grep -q "^Tasks: *2 of 2 requested" "$OUT/$T2" && ok "/handoff 2 has both tasks ($T2)" || bad "/handoff 2 wrong"
+grep -q "Tasks: 2 of 5 requested (only 2 in this session)" h8.txt && ls "$OUT" | grep -q '_2tasks_clean\.html$' && ok "/handoff clean 5 html: all 2 tasks, count reported" || bad "/handoff clean 5 html wrong"
+grep -q "either all" h9.txt && ok "/handoff all 3 refused with an explanation" || bad "/handoff all 3 not refused"
+
 # Clean modes.
 claude -p --model claude-sonnet-5-5 --resume "$SID" "/handoff clean" < /dev/null > h4.txt 2>&1; echo "--- /handoff clean printed:"; cat h4.txt
 claude -p --model claude-sonnet-5-5 --resume "$SID" "/handoff clean all" < /dev/null > h5.txt 2>&1; echo "--- /handoff clean all printed:"; cat h5.txt

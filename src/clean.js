@@ -358,7 +358,8 @@ function buildClean(o) {
   const reportsTotal = agents.reduce((n, a) => n + a.unique.length, 0);
   const out = [
     "CLAUDE CODE HANDOFF — CLEAN",
-    `Mode:        ${o.all ? "entire session, clean" : "latest task, clean"} (/handoff clean${o.all ? " all" : ""}${o.format ? " " + o.format : ""})`,
+    `Mode:        ${o.all ? "entire session, clean" : o.tasksRequested ? `latest ${o.taskCount} task${o.taskCount === 1 ? "" : "s"}, clean` : "latest task, clean"} (/handoff clean${o.all ? " all" : ""}${o.tasksRequested ? " " + o.tasksRequested : ""}${o.format ? " " + o.format : ""})`,
+    o.tasksRequested ? `Tasks:       ${o.taskCount} of ${o.tasksRequested} requested${o.taskCount < o.tasksRequested ? ` (only ${o.taskCount} in this session)` : ""}` : null,
     `Project:     ${(H.oneLine || String)(o.project)}`,
     `Directory:   ${(H.oneLine || String)(cwd)}`,
     `Session:     ${(H.oneLine || String)(o.sessionId + (meta.title ? "  (" + meta.title + ")" : ""))}`,
