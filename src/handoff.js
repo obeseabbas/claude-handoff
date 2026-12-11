@@ -290,10 +290,13 @@ function removeStaleTemp() {
     const uid = typeof process.getuid === "function" ? process.getuid() : null;
     for (const n of fs.readdirSync(os.tmpdir())) {
       if (!/^handoff-(?:html|pdf)-[A-Za-z0-9]{6}$/.test(n)) continue;
-      const p = path.join(os.tmpdir(), n);
-      const st = fs.lstatSync(p);
-      if (!st.isDirectory() || st.isSymbolicLink() || (uid !== null && st.uid !== uid) || Date.now() - st.mtimeMs < 15 * 60000) continue;
-      fs.rmSync(p, { recursive: true, force: true });
+      try {
+        const p = path.join(os.tmpdir(), n);
+        const st = fs.lstatSync(p);
+        if (!st.isDirectory() || st.isSymbolicLink() || (uid !== null && st.uid !== uid) || Date.now() - st.mtimeMs < 15 * 60000) continue;
+        // Windows can hold a folder briefly (for example while it is scanned): retry a little.
+        fs.rmSync(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {} // one folder that cannot be removed does not stop the others
     }
   } catch {}
 }
