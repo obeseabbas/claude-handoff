@@ -479,7 +479,14 @@ check("pdf: no browser falls back to HTML and says so", () => {
   const canAge = fs.statSync(stale).mtimeMs < Date.now() - 1800000; // some Node versions cannot set a folder's time on Windows
   const r = run(s, "/handoff pdf", { env: withoutVars(env, []), trap: true });
   assert.ok(fs.existsSync(recent), "recent temporary folder kept");
-  if (canAge) assert.ok(!fs.existsSync(stale), "stale temporary folder removed (mtime " + (fs.existsSync(stale) ? new Date(fs.statSync(stale).mtimeMs).toISOString() : "-") + ", tmp " + s.tmp + ")");
+  const staleLeft = fs.existsSync(stale);
+  if (canAge && staleLeft) {
+    let left = "?", err = "";
+    try { left = JSON.stringify(fs.readdirSync(stale)); } catch (e) { left = e.code; }
+    try { fs.rmSync(stale, { recursive: true, force: true }); err = "removed by the test process"; } catch (e) { err = e.code + " " + e.message; }
+    console.log("INFO  stale folder left: contents " + left + "; " + err + "; node " + process.version);
+  }
+  if (canAge) assert.ok(!staleLeft, "stale temporary folder removed (mtime " + (fs.existsSync(stale) ? new Date(fs.statSync(stale).mtimeMs).toISOString() : "-") + ", tmp " + s.tmp + ")");
   assert.ok(r.file.endsWith(".html"), r.reason);
   assert.match(r.reason, /PDF was NOT created/);
   assert.strictEqual(r.trap, "", "no process started");
