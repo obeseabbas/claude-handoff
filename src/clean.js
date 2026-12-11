@@ -9,6 +9,8 @@
 // Drops:  raw tool calls/results (except ones that carry a final subagent report), source
 //         code versions, terminal output, diffs, subagent investigative transcripts,
 //         compaction summaries, harness bookkeeping and private reasoning.
+// Images (html/pdf only): the ones media.selectClean picks — yours, those Claude presented,
+//         final visual deliverables and the screenshots behind replies — at their place.
 "use strict";
 
 const fs = require("fs");
@@ -184,6 +186,37 @@ function buildClean(o) {
   );
   const label = new Map(agents.map((a, i) => [a.id, `S${i + 1}`]));
 
+  // ---- images (html/pdf) -----------------------------------------------------------------
+  const M = H.media, ML = H.mediaLib;
+  let mainImg = null;
+  const agentImgs = new Map();
+  if (M) {
+    const scan = ML.scanImages(slice, cwd);
+    const sel = ML.selectClean(scan);
+    const byBlock = new Map(), byEntry = new Map();
+    for (const ev of scan.events) {
+      if (ev.type !== "image" || !sel.chosen.has(ev)) continue;
+      if (ev.kind === "user" && ev.block) byBlock.set(ev.block, ev);
+      else { if (!byEntry.has(ev.entry)) byEntry.set(ev.entry, []); byEntry.get(ev.entry).push(ev); }
+    }
+    let omitted = sel.omitted.screenshots + sel.omitted.viewed, agentShots = 0;
+    for (const a of agents) {
+      if (!a.record) continue;
+      const as = ML.scanImages(loadAgent(a.record), cwd);
+      const asel = ML.selectClean(as, { agent: true });
+      const list = [];
+      for (const ev of as.events) {
+        if (ev.type !== "image" || !asel.chosen.has(ev)) continue;
+        if (ev.kind === "screenshot" && ++agentShots > ML.LIMITS.cleanAgentScreenshots) { omitted++; continue; }
+        list.push(ev);
+      }
+      omitted += asel.omitted.screenshots + asel.omitted.viewed;
+      if (list.length) agentImgs.set(a.id, list);
+    }
+    M.omitted = omitted;
+    mainImg = { byBlock, byEntry, hook: (b) => (b.type === "document" ? M.documentNote({}) : byBlock.has(b) ? M.marker(byBlock.get(b)) : `[image not included]`) };
+  }
+
   // ---- conversation --------------------------------------------------------------------
   const conv = [];
   let prompts = 0, assistantMsgs = 0, compactions = 0;
@@ -196,11 +229,14 @@ function buildClean(o) {
     if (e.type === "user") {
       const c = e.message && e.message.content;
       if (e.isCompactSummary) { compactions++; mark(e.timestamp, "[context was compacted here; summary omitted]"); continue; }
-      if (Array.isArray(c) && c.some((b) => b && b.type === "tool_result")) continue;
+      if (Array.isArray(c) && c.some((b) => b && b.type === "tool_result")) {
+        if (mainImg) for (const ev of mainImg.byEntry.get(e) || []) add("IMAGE", ev.ts, M.marker(ev));
+        continue;
+      }
       if (H.isGenuinePrompt(e)) {
         prompts++;
         conv.push("", H.bar("="));
-        add("USER PROMPT", e.timestamp, typeof c === "string" ? c : H.renderBlocks(c));
+        add("USER PROMPT", e.timestamp, typeof c === "string" ? c : H.renderBlocks(c, mainImg && mainImg.hook));
         continue;
       }
       const text = typeof c === "string" ? c : H.textOf(c);
@@ -226,9 +262,10 @@ function buildClean(o) {
     } else if (e.type === "attachment" && e.attachment && e.attachment.type === "queued_command") {
       const p = e.attachment.prompt;
       const t = typeof p === "string" ? p : H.textOf(p);
-      if (!t || H.isHandoffText(t)) continue;
+      const qi = mainImg && Array.isArray(p) ? p.filter((b) => b && b.type === "image" && mainImg.byBlock.has(b)) : [];
+      if ((!t && !qi.length) || H.isHandoffText(t)) continue;
       if (/<(agent-message|task-notification)\b/.test(t) && fromHarness(e.attachment.origin, e.isMeta || e.attachment.isMeta === true || e.attachment.commandMode === "task-notification")) markReports(t, e.timestamp, e.attachment.origin);
-      else add("QUEUED USER MESSAGE", e.timestamp, t);
+      else { add("QUEUED USER MESSAGE", e.timestamp, t); for (const b of qi) conv.push(M.marker(mainImg.byBlock.get(b))); }
     }
   }
 
@@ -280,6 +317,7 @@ function buildClean(o) {
       sub.push(u.text.replace(/\s+$/, ""));
     });
     if (!a.unique.length) sub.push("", "(no report text recorded)");
+    for (const ev of agentImgs.get(a.id) || []) sub.push("", one(`---- ${label.get(a.id)} IMAGE${ev.ts ? "  [" + ev.ts + "]" : ""} ----`) + T, M.marker(ev, { agent: label.get(a.id) }));
   }
 
   // ---- file inventory ------------------------------------------------------------------
@@ -320,7 +358,7 @@ function buildClean(o) {
   const reportsTotal = agents.reduce((n, a) => n + a.unique.length, 0);
   const out = [
     "CLAUDE CODE HANDOFF — CLEAN",
-    `Mode:        ${o.all ? "entire session, clean (/handoff clean all)" : "latest task, clean (/handoff clean)"}`,
+    `Mode:        ${o.all ? "entire session, clean" : "latest task, clean"} (/handoff clean${o.all ? " all" : ""}${o.format ? " " + o.format : ""})`,
     `Project:     ${(H.oneLine || String)(o.project)}`,
     `Directory:   ${(H.oneLine || String)(cwd)}`,
     `Session:     ${(H.oneLine || String)(o.sessionId + (meta.title ? "  (" + meta.title + ")" : ""))}`,
@@ -332,13 +370,15 @@ function buildClean(o) {
     meta.branch ? (H.oneLine || String)(`Git branch:  ${meta.branch}`) : null,
     `Contents:    ${prompts} user prompt(s), ${assistantMsgs} assistant message(s), ${agents.length} subagent(s), ${reportsTotal} unique subagent report(s)` +
       (duplicateCount ? `, ${duplicateCount} duplicate report cop${duplicateCount === 1 ? "y" : "ies"} omitted` : "") +
-      `, ${inventory.files.length} file(s) in inventory, ${docs.length} file(s) with contents` + (compactions ? `, ${compactions} compaction summar${compactions === 1 ? "y" : "ies"} omitted` : ""),
+      `, ${inventory.files.length} file(s) in inventory, ${docs.length} file(s) with contents` + (compactions ? `, ${compactions} compaction summar${compactions === 1 ? "y" : "ies"} omitted` : "") +
+      (M ? `, ${M.records.length} image(s) included, ${M.omitted} intermediate image(s) left out` : ""),
     "Notes:       Verbatim, chronological text; nothing is summarised. Left out: tool calls and",
     "             results (except final subagent reports), code versions, tool terminal output, diffs,",
     "             subagent working transcripts, compaction summaries, harness bookkeeping and",
     "             private reasoning. Credential-like values are replaced with [REDACTED]",
     "             (pattern-based: not every secret can be recognised). Your own ! shell commands",
     "             and their output are kept.",
+    ...(M ? ["Images:      Included: yours, those Claude presented, final visual deliverables and the", "             screenshots behind its replies. Images are NOT redacted: they may show passwords,", "             keys or personal information."] : []),
     H.markerNote ? H.markerNote() : null,
     "",
     H.bar("="),

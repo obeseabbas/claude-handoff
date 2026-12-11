@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Installs handoff globally for Claude Code:
-//   - copies handoff.js and clean.js to <claude dir>/hooks/handoff/ (plus a small manifest
+//   - copies handoff.js, clean.js and media.js to <claude dir>/hooks/handoff/ (plus a small manifest
 //     listing what was installed, with SHA-256 hashes)
 //   - adds one UserPromptSubmit hook and one UserPromptExpansion hook (matcher "handoff")
 //     to <claude dir>/settings.json, keeping every other setting and hook as it is
@@ -61,6 +61,7 @@ const SIGNATURE = {
   "SKILL.md#old": "The /handoff hook did not run, so nothing was exported.",
   "handoff.js": "/handoff — deterministic transcript exporter for Claude Code",
   "clean.js": "/handoff clean — compact export",
+  "media.js": "/handoff html and /handoff pdf — multimedia exports",
   "SKILL.md": "the /handoff hook did not handle this message",
 };
 const MANIFEST = ".handoff-manifest.json";
@@ -86,6 +87,7 @@ function main() {
   const ownFiles = [
     { dir: hookDir, name: "handoff.js" },
     { dir: hookDir, name: "clean.js" },
+    { dir: hookDir, name: "media.js" },
     { dir: hookDir, name: MANIFEST },
     { dir: skillDir, name: "SKILL.md" },
   ];
@@ -94,12 +96,13 @@ function main() {
   const shipped = {
     "hooks/handoff/handoff.js": sha256(fs.readFileSync(path.join(__dirname, "handoff.js"))),
     "hooks/handoff/clean.js": sha256(fs.readFileSync(path.join(__dirname, "clean.js"))),
+    "hooks/handoff/media.js": sha256(fs.readFileSync(path.join(__dirname, "media.js"))),
     "skills/handoff/SKILL.md": sha256(Buffer.from(skillText(), "utf8")),
   };
   const recorded = readManifest(path.join(hookDir, MANIFEST));
   const own = { hookDir, skillDir, shipped, recorded };
   if (!uninstall) {
-    checkOwnership(hookDir, ["handoff.js", "clean.js", MANIFEST], own);
+    checkOwnership(hookDir, ["handoff.js", "clean.js", "media.js", MANIFEST], own);
     checkOwnership(skillDir, ["SKILL.md"], own);
   }
   for (const d of [hookDir, skillDir]) removeStaleTemps(d);
@@ -173,7 +176,7 @@ function main() {
   for (const k of Object.keys(shipped)) both[k] = [...new Set([...[].concat(recorded[k] || []), shipped[k]])];
   writeManifest(both);
   const hashes = {};
-  for (const f of ["handoff.js", "clean.js"]) {
+  for (const f of ["handoff.js", "clean.js", "media.js"]) {
     const data = fs.readFileSync(path.join(__dirname, f));
     replaceFile(path.join(hookDir, f), data);
     hashes[`hooks/handoff/${f}`] = sha256(data);
@@ -257,7 +260,7 @@ function checkOwnership(dir, names, own) {
 }
 
 // Temp files handoff's own atomic writes leave behind if a run is interrupted.
-const STALE_TEMP = /^(?:handoff\.js|clean\.js|SKILL\.md|\.handoff-manifest\.json)\.handoff-tmp-\d+-[0-9a-f]{8}$/;
+const STALE_TEMP = /^(?:handoff\.js|clean\.js|media\.js|SKILL\.md|\.handoff-manifest\.json)\.handoff-tmp-\d+-[0-9a-f]{8}$/;
 function removeStaleTemps(dir) {
   const st = lstatOrNull(dir);
   if (!st || !st.isDirectory() || st.isSymbolicLink()) return;
@@ -428,8 +431,8 @@ function skillText() {
   return [
     "---",
     "name: handoff",
-    'description: Export this session\'s transcript to a .txt file in "Claude Handoffs" on the Desktop. /handoff = latest task, full; /handoff all = whole session, full; /handoff clean = latest task, compact (prompts, assistant text, subagent reports, file inventory, report/status files); /handoff clean all = whole session, compact. Add copy (e.g. /handoff clean copy) to also copy the saved export to the clipboard. Runs locally through a hook; no model request.',
-    'argument-hint: "[clean] [all] [copy]"',
+    'description: Export this session\'s transcript to a .txt file in "Claude Handoffs" on the Desktop. /handoff = latest task, full; /handoff all = whole session, full; /handoff clean = latest task, compact (prompts, assistant text, subagent reports, file inventory, report/status files); /handoff clean all = whole session, compact. Add copy (e.g. /handoff clean copy) to also copy the saved export to the clipboard, or html / pdf (e.g. /handoff clean pdf) to export one file with the session\'s images instead. Runs locally through a hook; no model request.',
+    'argument-hint: "[clean] [all] [copy | html | pdf]"',
     "disable-model-invocation: true",
     "---",
     "",

@@ -58,7 +58,7 @@ check("exactly one handoff hook per event after two installs", () => {
   assert.strictEqual(s.hooks.UserPromptExpansion.find((g) => g.hooks.some(isOurs)).matcher, "handoff");
 });
 check("scripts and skill installed", () => {
-  for (const f of ["hooks/handoff/handoff.js", "hooks/handoff/clean.js", "skills/handoff/SKILL.md"]) assert.ok(fs.existsSync(path.join(dir, f)), f);
+  for (const f of ["hooks/handoff/handoff.js", "hooks/handoff/clean.js", "hooks/handoff/media.js", "skills/handoff/SKILL.md"]) assert.ok(fs.existsSync(path.join(dir, f)), f);
 });
 check("one settings backup, equal to the original", () => {
   const b = fs.readdirSync(dir).filter((f) => f.startsWith("settings.json.bak-handoff-"));

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0 — unreleased
+
+- **New: `html` and `pdf`.** Add `html` or `pdf` to any command (`/handoff html`, `/handoff clean all pdf`, …) to export one file with the session's images embedded where they occurred, instead of a `.txt` file. The eight existing commands are unchanged.
+  - Images: those you pasted or attached, screenshots and images from tool results, and image files Claude sent you (from the project folder or the current session's scratchpad folder only). Captions give the source, tool, file name, time, size and dimensions. Missing or disallowed files are listed with the reason.
+  - Clean mode keeps your images, images Claude sent you, final visual deliverables and the screenshots behind Claude's replies, and reports how many intermediate images it left out.
+  - Every image is fully validated (PNG, JPEG, GIF, WebP) and stripped of metadata; size, dimension, count, total and time limits apply.
+  - HTML: self-contained, no scripts or external resources, all text escaped, a strict Content Security Policy, print layout with page numbers.
+  - PDF: printed by Edge, Chrome, Chromium or Brave from its standard install location, headless, with a temporary empty profile and networking disabled. Without a browser, the HTML is saved instead.
+  - Every multimedia export warns that images are not redacted.
+- **Memory:** transcripts are now read line by line and request bookkeeping records are skipped, so large sessions use far less memory (a synthetic 402 MB session: about 1.5 GB → 0.5 GB peak) in every mode.
+- The skill's argument hint is now `[clean] [all] [copy | html | pdf]`.
+- Tests: `tests/media-test.js`; benchmark `tests/media-bench.js`; sample exports in `examples/`.
+
 ## 1.1.0 — 2026-12-11
 
 - **New: `copy`.** Add `copy` to any command (`/handoff copy`, `/handoff all copy`, `/handoff clean copy`, `/handoff clean all copy`) to also copy the saved export's full, redacted text to the clipboard. It is off unless you ask for it. The file is saved exactly as before; if copying fails, it is still saved and a warning says why.

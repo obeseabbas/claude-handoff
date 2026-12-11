@@ -22,7 +22,7 @@ All paths are under your Claude config folder: `~/.claude`, or `CLAUDE_CONFIG_DI
 |---|---|
 | `settings.json` | Two hook entries are added (the file is rewritten as 2-space JSON): `UserPromptSubmit`, and `UserPromptExpansion` with matcher `handoff`. Both run `node <config>/hooks/handoff/handoff.js` in exec form, so no shell is involved. The expansion entry also sets `onFailure: "block"`. Nothing else in the file changes. |
 | `settings.json.bak-handoff-<time>` | A byte-exact copy of `settings.json` from before each change. Not removed on uninstall. |
-| `hooks/handoff/handoff.js`, `clean.js` | The exporter. Node standard library only. |
+| `hooks/handoff/handoff.js`, `clean.js`, `media.js` | The exporter. Node standard library only. |
 | `hooks/handoff/.handoff-manifest.json` | SHA-256 hashes of the installed files. A handoff file whose hash no longer matches (you edited it) is never overwritten or deleted. |
 | `skills/handoff/SKILL.md` | Makes `/handoff` appear in the `/` menu |
 
@@ -51,7 +51,7 @@ Claude Code sends every prompt you type to `UserPromptSubmit` hooks before conta
 - **`/handoff …`:**
   - The hook exports the transcript locally and returns `decision: "block"`, so no model request is made.
   - A typo such as `/handoff please` gets a usage message and is blocked too.
-  - It starts another program only in two cases: `reg.exe` on Windows (see [What an export reads](#what-an-export-reads)), and the clipboard program when you add `copy` (see [Clipboard (`copy`)](#clipboard-copy)).
+  - It starts another program only in three cases: `reg.exe` on Windows (see [What an export reads](#what-an-export-reads)), the clipboard program when you add `copy` (see [Clipboard (`copy`)](#clipboard-copy)), and a browser when you add `pdf` (see [Images](#images-html-and-pdf)).
 - **If the hook fails to start or times out** on the `/handoff` command, Claude Code blocks the command (`onFailure: "block"`).
 - **If hooks are not running at all,** `/handoff` reaches the model as an ordinary request carrying the skill's short text, which says nothing was exported. Hooks don't run when:
   - `disableAllHooks` is set
@@ -83,7 +83,7 @@ Claude Code sends every prompt you type to `UserPromptSubmit` hooks before conta
 
 ## What an export writes
 
-Each export writes one new `.txt` file, in `Desktop/Claude Handoffs` or in `HANDOFF_OUT_DIR`:
+Each export writes one new `.txt` file (`.html` or `.pdf` with `html` or `pdf`), in `Desktop/Claude Handoffs` or in `HANDOFF_OUT_DIR`:
 - It never overwrites a file. If the name is taken, `_2`, `_3`, … is added.
 - On macOS and Linux the file is created with mode `0600` and the folder with `0700`.
 
@@ -96,9 +96,41 @@ Only when you add `copy` (`/handoff copy`, `/handoff clean all copy`, …), afte
 - **Failure:** if no program is found, it fails or it takes longer than 20 seconds, the file is still saved and the message says `Warning: NOT copied to the clipboard` and why.
 - **Privacy risks you take on by copying:** the clipboard is shared by every program running as you, and many can read it; on X11, any program with access to the display can. Over SSH with X11 forwarding, the export goes to the clipboard of the computer you connected from. Clipboard history (Windows **Win+V**, clipboard managers) can keep the export after you paste it. Clipboard sync (Windows cloud clipboard, Apple Universal Clipboard, some Linux clipboard managers) can copy it to your other devices or to a cloud service. Turn these off, or don't use `copy`, if that matters for a given export.
 
+## Images (`html` and `pdf`)
+
+Only when you add `html` or `pdf`. The text is the same redacted export as the `.txt`; images are added to it.
+
+**Where images come from**
+- Image blocks stored in the transcript: images you pasted or attached, and tool results (Read, browser and computer-use screenshots). Their bytes are already in the transcript; nothing else is read for them.
+- Files Claude sent you with SendUserFile. The transcript stores only their path. handoff uses, in order: the bytes of a Read of the same path in this session, if the file was not changed after it; otherwise the file as it is on disk now, labelled "current file on disk at export time, not stored in the transcript" (a matching size is reported but is not treated as proof that the file is unchanged). A file that no longer exists is reported as such.
+- Those files are read only from the project folder and from **this session's scratchpad folder**, through the same gate as other files (no links, junctions, hard links, network paths, credential-like names, alternate data streams; regular files only; 20 MB at most). The scratchpad folder is located from the session id Claude Code passes to the hook (plus the ids recorded in this transcript when the session was continued), using Claude Code's layout `<temp>/claude/s/<12 digits>/scratchpad` or `<temp>/claude/<project>/<session id>/scratchpad`. A path written in the transcript never decides which folder is allowed. The folder itself must be a real folder inside `<temp>/claude`, not a link; on macOS and Linux both must belong to you and not be writable by others. This layout is not documented by Anthropic; if it changes, such files are reported as unavailable rather than looked for elsewhere. No other part of your temporary or home folder is read.
+- Never fetched: images by URL, remote files, PDF attachments (a note says they are not embedded), SVG (can contain scripts).
+
+**Validation.** Each image is parsed in full, not only by its header: PNG chunk by chunk with checksums, JPEG segment by segment through the scan data, GIF block by block, WebP chunk by chunk. Unknown critical data, truncation, checksum errors, animation frames outside the image, dimensions over 16,384 pixels a side or 40 megapixels, and images over 20 MB are rejected. Text, EXIF/GPS, XMP and comment metadata, JPEG thumbnails, GIF plain-text blocks and anything after the image's end are removed before embedding (JPEG orientation is kept). ICC colour profiles are kept, including their description text. Only PNG, JPEG, GIF and WebP are embedded.
+
+**Limits.** At most 2,000 distinct images, 400 megapixels and 150 MB of decoded image data per export (base64 adds a third in HTML), and 256 MB per HTML file; at most 120 MB of HTML is sent to the browser for PDF. Embedding stops at a deadline that leaves time inside the hook's 60-second limit; anything past a limit is listed as not included, with the reason. If the text itself could not be written in time, the file ends with a note saying so and the message warns. A PDF export stopped by the time limit leaves its private temporary folder behind; the next PDF export removes such folders once they are 15 minutes old. The transcript is read line by line, so memory use stays near the size of the session's content rather than the size of the file. A synthetic 402 MB session with 836 images exports in about 2.5 s (HTML) and 30 s (PDF) with a peak of about 0.5 GB of memory on a desktop PC.
+
+**The HTML file**
+- No scripts, no external resources, no fonts, iframes, forms, objects or SVG. All transcript text is HTML-escaped; tags are produced only by handoff. Images are `data:` URIs.
+- A Content Security Policy: `default-src 'none'; img-src data:; style-src 'sha256-…'; base-uri 'none'; form-action 'none'`, so even if some text escaped, a browser would run no script and load nothing.
+- The image warning is at the top of every file.
+
+**PDF printing**
+- Browsers are looked for only in fixed install locations: on Windows `Microsoft\Edge`, `Google\Chrome`, `Chromium` and `BraveSoftware\Brave-Browser` under `Program Files` or `Program Files (x86)` on the system drive (an environment variable pointing anywhere else is ignored; the file must be a regular file, not a link or junction); on macOS the app bundles in `/Applications` (owned by root or you, not writable by others); on Linux `google-chrome`, `chromium`, `microsoft-edge` and `brave-browser` in `/usr/bin`, `/bin`, `/usr/local/bin`, `/opt/…` or `/run/current-system/sw/bin`, owned by root and not writable by others. Snap and Flatpak browsers are not used. `PATH` and the project folder are never searched (see EXP-01 in [SECURITY_AUDIT.md](SECURITY_AUDIT.md)).
+- It runs with no shell, arguments as a list, a hidden window, and a new private temporary folder holding the profile, a copy of the HTML, the browser's own temporary files and the PDF. That folder is deleted afterwards, also on failure or timeout. Your own browser profile, cookies, history and extensions are not used.
+- Flags: `--headless`, `--user-data-dir=<temporary>`, `--disable-extensions`, `--no-first-run`, `--disable-background-networking`, `--disable-component-update`, `--disable-sync`, `--disable-default-apps`, `--no-pings`, `--disable-domain-reliability`, `--disable-breakpad`, `--proxy-server=http://127.0.0.1:9`, `--proxy-bypass-list=<-loopback>`, `--host-resolver-rules=MAP * ~NOTFOUND`, `--no-pdf-header-footer`, `--print-to-pdf=<temporary>`. The browser's sandbox and web security are left on.
+- Networking: every request must go through the proxy, and every host name and address, the proxy's own included, is mapped to "not found", so requests fail before any connection is made. Some browsers still *try* background requests to their vendor's services despite the flags (Edge was seen trying Microsoft and Bing hosts); these fail the same way. `tests/media-test.js` checks with a local listener that a page loading images from it (by address and by name) and the export itself cause no connection, and that the same page without the network flags does connect.
+- If printing fails, takes too long, or no browser is found, the HTML is saved instead and the message says why.
+- The PDF's metadata contains the export's title (project name and time) and, as its creator, the browser's user-agent string (operating system family and browser version).
+- Residual risks: an enterprise browser policy can override command-line flags (for example force a proxy, or extensions); the browser is a large program parsing a file handoff wrote, so a browser vulnerability could matter (the content is escaped, script-free and CSP-restricted, and the browser's sandbox stays on); the PDF itself contains no scripts or links to outside resources.
+
+**What redaction cannot do for images.** Text redaction never looks inside images. A screenshot can show passwords, keys, tokens, personal data or other people's information. Every HTML and PDF export says so at the top and in the result message. Look at the images before sharing the file.
+
+**Clipboard.** `copy` cannot be combined with `html` or `pdf`; the clipboard only ever receives text.
+
 ## External communication
 
-None. The hook makes no network requests or model requests and uses no dependencies. `tests/security-test.js` checks this on every CI run by blocking network, socket and child-process calls. With `copy`, the clipboard program is a local program; handoff itself sends nothing anywhere, but clipboard sync on your system may (see above). Installing with `npx github:…` downloads the repository from GitHub once.
+None. The hook makes no network requests or model requests and uses no dependencies. `tests/security-test.js` checks this on every CI run by blocking network, socket and child-process calls, and `tests/media-test.js` does the same for HTML exports. With `copy`, the clipboard program is a local program; handoff itself sends nothing anywhere, but clipboard sync on your system may (see above). With `pdf`, the browser runs with networking disabled as described above. Installing with `npx github:…` downloads the repository from GitHub once.
 
 ## Redaction and its limits
 
@@ -129,6 +161,7 @@ It occasionally redacts harmless text, such as a sentence beginning "Password: m
   - Even so, treat an export as untrusted input to the receiving AI, and don't give that AI tools it could misuse.
 - **`/handoff` in every project.** The command is installed for your user account, so it takes precedence over a project's own `handoff` skill or command.
 - **Mid-message mentions.** Only a message that *starts* with `/handoff` is handled by the hook. If you ask Claude to run `/handoff` partway through a message, Claude may invoke the skill itself. Nothing is exported, and Claude will say so.
+- **Images are not redacted.** HTML and PDF exports embed screenshots and pictures as they are. See [Images](#images-html-and-pdf).
 - **Redaction is pattern-based.** It misses secrets with no label or known shape, secrets split across lines or with the value on the next line, and disguised secrets; it does not touch personal information. See [Redaction and its limits](#redaction-and-its-limits). Read an export before you share it.
 - **Disabled hooks.** If hooks are not running (`disableAllHooks`, managed-hooks-only policy, `--bare` or `--safe-mode`, an untrusted folder), nothing is exported and `/handoff` reaches the model as an ordinary message carrying the skill's short note. See [What the hook does](#what-the-hook-does).
 - **Transcript format.** Claude Code's transcript format is internal and undocumented. A future Claude Code update may cause content to be missed until handoff is updated.

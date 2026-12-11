@@ -1070,7 +1070,7 @@ check("RR2-11/14 installer: a failed upgrade stays recoverable; nothing installe
   // A "next version" package: same files, handoff.js changed.
   const pkg = fs.mkdtempSync(path.join(tmp, "pkg-"));
   fs.mkdirSync(path.join(pkg, "src"));
-  for (const f of ["install.js", "clean.js", "handoff.js"]) fs.copyFileSync(path.join(ROOT, "src", f), path.join(pkg, "src", f));
+  for (const f of ["install.js", "clean.js", "handoff.js", "media.js"]) fs.copyFileSync(path.join(ROOT, "src", f), path.join(pkg, "src", f));
   fs.appendFileSync(path.join(pkg, "src", "handoff.js"), "\n// next version\n");
   fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "claude-handoff", version: "9.9.9" }));
   const cfg = newCfg("upg");

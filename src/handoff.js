@@ -2,15 +2,17 @@
 // /handoff — deterministic transcript exporter for Claude Code.
 //
 // Runs as a UserPromptSubmit (and UserPromptExpansion) hook. For any prompt other than
-// `/handoff [clean] [all] [copy]` it exits 0 with no output, so the prompt goes on untouched.
+// `/handoff [clean] [all] [copy | html | pdf]` it exits 0 with no output, so the prompt goes on untouched.
 // For /handoff it reads the session's JSONL transcript, writes one UTF-8 .txt file to
 // "<Desktop>/Claude Handoffs" (or $HANDOFF_OUT_DIR), and blocks the prompt, so no model
 // request is made. Clean mode lives in clean.js. With `copy`, the saved file's text is also
-// written to the system clipboard (see copyToClipboard); the clipboard is never read.
+// written to the system clipboard (see copyToClipboard); the clipboard is never read. With
+// `html` or `pdf`, one self-contained HTML or PDF file is written instead of the .txt, with
+// the session's images embedded (see media.js).
 //
 // No dependencies beyond Node's standard library.
 //
-// Direct use:  node handoff.js --transcript <file.jsonl> [--all] [--clean] [--out <dir>] [--cwd <dir>]
+// Direct use:  node handoff.js --transcript <file.jsonl> [--all] [--clean] [--html | --pdf] [--out <dir>] [--cwd <dir>]
 "use strict";
 
 const fs = require("fs");
@@ -29,6 +31,8 @@ const HANDOFF_COMMAND_RE = /^\s*(?:\/handoff(?:\s|$)|(?:<command-message>[^<]{0,
 // Entry point
 // ---------------------------------------------------------------------------------------
 
+const START = Date.now();
+const HOOK_LIMIT_MS = 60000; // the timeout the installer sets for the hook
 let handoffDetected = false;
 let hookEvent = "UserPromptSubmit";
 
@@ -57,7 +61,7 @@ function main() {
   if (mode === "usage") {
     // No suppressOriginalPrompt here: the typed text is shown back, so nothing is lost.
     return block(
-      "Usage: /handoff (latest task) | /handoff all (entire session) | /handoff clean (latest task, compact) | /handoff clean all (entire session, compact). Add copy to any of these to also copy the export to the clipboard.",
+      "Usage: /handoff (latest task) | /handoff all (entire session) | /handoff clean (latest task, compact) | /handoff clean all (entire session, compact). Add copy to any of these to also copy the export to the clipboard, or html or pdf to export one file with the session's images instead of text (copy cannot be combined with html or pdf).",
       { keepPrompt: true }
     );
   }
@@ -69,6 +73,7 @@ function main() {
       sessionId: input.session_id,
       all: mode.all,
       clean: mode.clean,
+      format: mode.format || "txt",
     });
     // Only when asked for (`copy`): the saved file's exact text, after the file is written.
     if (mode.copy) result.copy = copyToClipboard(fs.readFileSync(result.file, "utf8"));
@@ -79,6 +84,7 @@ function main() {
 }
 
 function resultMessage(r) {
+  if (r.media) return mediaMessage(r);
   const sync = (r.synced ? "\nNote: this folder looks cloud-synced, so the export may be uploaded. Set HANDOFF_OUT_DIR to keep exports local." : "") + copyNote(r.copy);
   if (!r.clean) return `${r.file}\n${formatSize(r.bytes)}${sync}`;
   const head = `${r.file}\nClean export: ${formatSize(r.bytes)}\nOriginal export: ${formatSize(r.fullBytes)}\n`;
@@ -93,8 +99,24 @@ function copyNote(c) {
   return `\nWarning: NOT copied to the clipboard: ${c.why}. The export was saved to the file above.`;
 }
 
-// Returns null (not /handoff), "usage" (bad arguments) or { all, clean, copy }. Each word may
-// appear once, in any order.
+function mediaMessage(r) {
+  const m = r.media, s = m.stats;
+  const lines = [r.file, formatSize(r.bytes)];
+  const parts = [`${s.embedded} embedded`];
+  if (s.duplicates) parts.push(`${s.duplicates} repeat${s.duplicates === 1 ? "" : "s"} shown once`);
+  if (s.unavailable) parts.push(`${s.unavailable} unavailable (listed in the file)`);
+  if (m.omitted) parts.push(`${m.omitted} intermediate image${m.omitted === 1 ? "" : "s"} left out by clean mode`);
+  lines.push(`Images: ${parts.join(", ")}`);
+  if (s.truncated) lines.push("Warning: the export was cut short by the time limit; the file says where it stops.");
+  if (m.format === "pdf") lines.push(m.pdf.ok ? `PDF printed with ${m.pdf.browser} (offline, temporary profile).` : `Warning: the PDF was NOT created: ${m.pdf.why}. The HTML version was saved instead (open it in a browser and print it to PDF).`);
+  lines.push("Warning: images are not redacted. Screenshots and pictures may show passwords, keys or personal information.");
+  if (r.synced) lines.push("Note: this folder looks cloud-synced, so the export may be uploaded. Set HANDOFF_OUT_DIR to keep exports local.");
+  return lines.join("\n");
+}
+
+// Returns null (not /handoff), "usage" (bad arguments) or { all, clean, copy } (plus format
+// "html" or "pdf" when asked for). Each word may appear once, in any order; copy, html and
+// pdf exclude each other.
 function parseArgs(args) {
   const words = String(args || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
   const mode = { all: false, clean: false, copy: false };
@@ -102,8 +124,10 @@ function parseArgs(args) {
     if (w === "all" && !mode.all) mode.all = true;
     else if (w === "clean" && !mode.clean) mode.clean = true;
     else if (w === "copy" && !mode.copy) mode.copy = true;
+    else if ((w === "html" || w === "pdf") && !mode.format) mode.format = w;
     else return "usage";
   }
+  if (mode.format && mode.copy) return "usage";
   return mode;
 }
 
@@ -137,6 +161,7 @@ function cli(argv) {
       cwd: get("--cwd") || process.cwd(),
       all: argv.includes("--all"),
       clean: argv.includes("--clean"),
+      format: argv.includes("--pdf") ? "pdf" : argv.includes("--html") ? "html" : "txt",
       outDir: get("--out"),
     });
     process.stdout.write(resultMessage(result) + "\n");
@@ -150,7 +175,8 @@ function cli(argv) {
 // Export
 // ---------------------------------------------------------------------------------------
 
-function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir }) {
+function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir, format = "txt" }) {
+  const media = format === "html" || format === "pdf" ? require("./media") : null;
   if (!transcriptPath || !fs.existsSync(transcriptPath)) {
     throw new Error(`transcript not found: ${transcriptPath || "(none given)"}`);
   }
@@ -178,6 +204,16 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir }) {
   // output cannot pass itself off as a section of the handoff (see the header note).
   TAG = ` #${crypto.randomBytes(4).toString("hex")}`;
   const ctx = { subagents, renderedAgents: new Set(), touchedFiles: new Map(), depth: 0, pendingTouches: new Map(), toolUses: new Map(), cwd, all };
+  // Multimedia: image records are collected while the text is built (full mode here, clean
+  // mode in clean.js). Scratchpad folders come only from session ids (the hook's, and those
+  // recorded in this transcript for a continued session), never from a path in the transcript.
+  let collector = null;
+  if (media) {
+    const ids = new Set([sessionId]);
+    for (const e of entries) if (typeof e.sessionId === "string") ids.add(e.sessionId);
+    collector = media.createCollector({ tag: TAG, oneLine, cwd, sessionIds: [...ids], readUnder: readImageFile, readIndex: media.buildReadIndex([entries], cwd), refused: (p) => (SECRET_NAME.test(path.basename(p)) || SENSITIVE_FILE.test(p) ? "not included: the file has a credential-like name" : null) });
+    if (!clean) ctx.media = collector;
+  }
   const body = [];
   renderEntries(slice, ctx, body);
 
@@ -195,7 +231,7 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir }) {
   const project = projectName(cwd, entries);
   const header = [
     "CLAUDE CODE HANDOFF",
-    `Mode:        ${all ? "entire session (/handoff all)" : "latest task (/handoff)"}`,
+    `Mode:        ${all ? "entire session" : "latest task"} (/handoff${all ? " all" : ""}${media ? " " + format : ""})`,
     `Project:     ${oneLine(project)}`,
     `Directory:   ${oneLine(cwd)}`,
     `Session:     ${oneLine(sessionId)}`,
@@ -205,6 +241,7 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir }) {
     "Notes:       Private reasoning blocks are excluded. Values that look like credentials or",
     "             secrets are replaced with [REDACTED] (pattern-based: not every secret can be",
     "             recognised). Everything else is verbatim, in order.",
+    ...(media ? ["Images:      Embedded from the transcript at their place in the conversation. Images are NOT", "             redacted: they may show passwords, keys or personal information."] : []),
     markerNote(),
     "",
   ];
@@ -225,8 +262,8 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir }) {
     fullBytes = Buffer.byteLength(text, "utf8");
     text = redactExport(
       require("./clean").buildClean({
-        entries, slice, subagents, all, cwd, project, sessionId, transcriptPath, startTs, endTs,
-        helpers: { readJsonl, textOf, renderBlocks, isGenuinePrompt, isHandoffText, bar, formatSize, readProjectFile, isNetworkPath, markerNote, oneLine, tag: TAG },
+        entries, slice, subagents, all, cwd, project, sessionId, transcriptPath, startTs, endTs, format: media ? format : null,
+        helpers: { readJsonl, textOf, renderBlocks, isGenuinePrompt, isHandoffText, bar, formatSize, readProjectFile, isNetworkPath, markerNote, oneLine, tag: TAG, media: collector, mediaLib: media },
       })
     );
   }
@@ -237,8 +274,60 @@ function exportHandoff({ transcriptPath, cwd, sessionId, all, clean, outDir }) {
   if (!outDir && !process.env.HANDOFF_OUT_DIR && process.platform !== "win32") {
     try { const st = fs.statSync(dir); if (st.uid === process.getuid() && st.mode & 0o077) fs.chmodSync(dir, 0o700); } catch {}
   }
-  const file = writeUnique(dir, `${safeName(project)}_${stamp(new Date())}${all ? "_all" : ""}${clean ? "_clean" : ""}`, text);
+  const base = `${safeName(project)}_${stamp(new Date())}${all ? "_all" : ""}${clean ? "_clean" : ""}`;
+  if (media) return writeMediaExport({ media, format, dir, base, text, collector, project, clean, omitted: collector.omitted || 0 });
+  const file = writeUnique(dir, base, text);
   return { file, bytes: fs.statSync(file).size, clean: !!clean, fullBytes, synced: looksCloudSynced(file) };
+}
+
+const IMAGE_WARNING = "Text that looks like a credential is redacted, but pictures are embedded as they are: screenshots and images may show passwords, keys, tokens or personal information. Check them before sharing this file.";
+
+// A PDF export stopped by the hook time limit cannot clean up after itself: its private
+// temporary folders (handoff-html-*, handoff-pdf-*) are removed by a later PDF export once
+// they are over 15 minutes old. Only real folders of that name owned by this user.
+function removeStaleTemp() {
+  try {
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    for (const n of fs.readdirSync(os.tmpdir())) {
+      if (!/^handoff-(?:html|pdf)-[A-Za-z0-9]{6}$/.test(n)) continue;
+      const p = path.join(os.tmpdir(), n);
+      const st = fs.lstatSync(p);
+      if (!st.isDirectory() || st.isSymbolicLink() || (uid !== null && st.uid !== uid) || Date.now() - st.mtimeMs < 15 * 60000) continue;
+      fs.rmSync(p, { recursive: true, force: true });
+    }
+  } catch {}
+}
+
+// HTML: written straight to its final, new file. PDF: the HTML is written to a private
+// temporary folder, printed by the browser and removed; if printing fails, the HTML is saved
+// in place of the PDF.
+function writeMediaExport({ media, format, dir, base, text, collector, project, clean, omitted }) {
+  const title = oneLine(`Claude Code handoff — ${project} — ${stamp(new Date()).replace("_", " ")}`);
+  const write = (fd, deadline) => media.writeHtml(fd, { text, tag: TAG, title, collector, deadline, warning: IMAGE_WARNING });
+  const done = (file, stats, pdf) => ({ file, bytes: fs.statSync(file).size, clean: !!clean, synced: looksCloudSynced(file), media: { format, stats, pdf, omitted } });
+  if (format === "html") {
+    const { file, fd } = openUnique(dir, base, "html");
+    let res;
+    try { res = write(fd, START + HOOK_LIMIT_MS - 12000); } finally { fs.closeSync(fd); }
+    return done(file, res.stats, null);
+  }
+  removeStaleTemp();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "handoff-html-"));
+  try {
+    const html = path.join(tmp, "export.html");
+    const fd = fs.openSync(html, "wx", 0o600);
+    let res;
+    try { res = write(fd, START + HOOK_LIMIT_MS - 30000); } finally { fs.closeSync(fd); }
+    const size = fs.statSync(html).size;
+    const pdf = size > media.LIMITS.pdfInputBytes
+      ? { ok: false, why: `the document is ${formatSize(size)}, more than the ${media.LIMITS.pdfInputBytes / 1048576} MB the browser is given` }
+      : media.printPdf(html, { timeoutMs: START + HOOK_LIMIT_MS - 8000 - Date.now() });
+    const out = openUnique(dir, base, pdf.ok ? "pdf" : "html");
+    try { fs.writeSync(out.fd, pdf.ok ? pdf.pdf : fs.readFileSync(html)); } finally { fs.closeSync(out.fd); }
+    return done(out.file, res.stats, { ok: pdf.ok, why: pdf.why, browser: pdf.browser });
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+  }
 }
 
 let TAG = "";
@@ -303,17 +392,44 @@ function looksCloudSynced(p) {
 // Transcript reading
 // ---------------------------------------------------------------------------------------
 
+// Request bookkeeping records: never rendered, and in long sessions mostly repeated image
+// data, so they are dropped as they are read.
+const UNUSED_RECORDS = new Set(["api-request-blob", "api-request-shape", "data-flow-records"]);
+
+// Reads a transcript line by line (8 MB at a time), so a large file is never held whole.
 function readJsonl(file) {
   const out = [];
-  for (const line of fs.readFileSync(file, "utf8").replace(/^﻿/, "").split(/\r?\n/)) {
-    if (!line.trim()) continue;
+  const take = (buf) => {
+    let line = buf.toString("utf8");
+    if (!out.length && line.charCodeAt(0) === 0xfeff) line = line.slice(1);
+    if (!line.trim()) return;
     let v;
     try {
       v = JSON.parse(line);
     } catch {
-      continue; // partial last line while being written, or not JSON: skip
+      return; // partial last line while being written, or not JSON: skip
     }
-    if (v && typeof v === "object" && !Array.isArray(v)) out.push(v); // records are objects
+    if (v && typeof v === "object" && !Array.isArray(v) && !UNUSED_RECORDS.has(v.type)) out.push(v); // records are objects
+  };
+  const fd = fs.openSync(file, "r");
+  try {
+    const chunk = Buffer.allocUnsafe(8 * 1024 * 1024);
+    let parts = [];
+    for (;;) {
+      const n = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (!n) break;
+      let start = 0;
+      for (let i = chunk.indexOf(10, 0); i >= 0 && i < n; i = chunk.indexOf(10, i + 1)) {
+        parts.push(Buffer.from(chunk.subarray(start, i)));
+        take(Buffer.concat(parts));
+        parts = [];
+        start = i + 1;
+      }
+      if (start < n) parts.push(Buffer.from(chunk.subarray(start, n)));
+    }
+    if (parts.length) take(Buffer.concat(parts));
+  } finally {
+    fs.closeSync(fd);
   }
   return out;
 }
@@ -404,7 +520,24 @@ function head(body, ctx, label, ts) {
   body.push("", oneLine(`${"-".repeat(4)} ${pad}${label}${ts ? `  [${ts}]` : ""} ${"-".repeat(4)}`) + TAG);
 }
 
+// Multimedia: image events of this transcript, looked up by block (prompt and tool-result
+// images) and by entry (files presented with SendUserFile).
+function imageIndex(list, cwd) {
+  const byBlock = new Map(), byEntry = new Map();
+  for (const ev of require("./media").scanImages(list, cwd).events) {
+    if (ev.type !== "image") continue;
+    if (ev.block) byBlock.set(ev.block, ev);
+    else { if (!byEntry.has(ev.entry)) byEntry.set(ev.entry, []); byEntry.get(ev.entry).push(ev); }
+  }
+  return { byBlock, byEntry };
+}
+function imageHook(ctx) {
+  if (!ctx.media) return null;
+  return (b) => (b.type === "document" ? ctx.media.documentNote({}) : ctx.media.marker(ctx.imgIndex.byBlock.get(b) || { kind: "screenshot", block: b }, { depth: ctx.depth }));
+}
+
 function renderEntries(list, ctx, body) {
+  if (ctx.media) ctx.imgIndex = imageIndex(list, ctx.cwd);
   for (const e of list) {
     try {
       renderEntry(e, ctx, body);
@@ -427,9 +560,11 @@ function renderEntry(e, ctx, body) {
   if (e.type === "attachment" && e.attachment && e.attachment.type === "queued_command") {
     const p = e.attachment.prompt;
     const t = typeof p === "string" ? p : textOf(p);
-    if (!t || isHandoffText(t)) return;
+    const imgs = ctx.media && Array.isArray(p) ? p.filter((b) => b && b.type === "image") : [];
+    if ((!t && !imgs.length) || isHandoffText(t)) return;
     head(body, ctx, labelForUserText(t, "QUEUED MESSAGE"), e.timestamp);
     body.push(t);
+    for (const b of imgs) body.push(ctx.media.marker(ctx.imgIndex.byBlock.get(b) || { kind: "user", block: b, ts: e.timestamp }, { depth: ctx.depth }));
   }
   // Everything else (environment snapshots, API bookkeeping, file-history snapshots,
   // system-reminder attachments) is harness metadata, not conversation.
@@ -457,12 +592,13 @@ function renderUser(e, ctx, body) {
       if (!b.is_error) for (const p of ctx.pendingTouches.get(b.tool_use_id) || []) ctx.touchedFiles.set(p, true);
       head(body, ctx, `TOOL RESULT${b.is_error ? " (error)" : ""}  id=${b.tool_use_id}`, e.timestamp);
       const tu = ctx.toolUses.get(b.tool_use_id), sens = tu && sensitiveTarget(tu);
-      body.push(sens ? `[contents not included: ${/^environment/.test(sens) ? "it may show environment variables" : sens + " looks like a credentials file"}]` : renderBlocks(b.content));
+      body.push(sens ? `[contents not included: ${/^environment/.test(sens) ? "it may show environment variables" : sens + " looks like a credentials file"}]` : renderBlocks(b.content, imageHook(ctx)));
     }
+    if (ctx.media) for (const ev of ctx.imgIndex.byEntry.get(e) || []) body.push(ctx.media.marker(ev, { depth: ctx.depth }));
     if (!(e.toolUseResult && SENSITIVE_FILE.test(String(e.toolUseResult.filePath || "")))) renderFileChange(e.toolUseResult, ctx, body);
     return;
   }
-  const t = typeof c === "string" ? c : renderBlocks(c);
+  const t = typeof c === "string" ? c : renderBlocks(c, imageHook(ctx));
   if (isHandoffText(t)) return;
   if (!t.trim()) return;
   // A compaction summary recaps earlier tasks; only whole-session exports include it.
@@ -521,7 +657,7 @@ function renderSubagent(a, ctx, body) {
   body.push("", bar("~"), oneLine(`END SUBAGENT TRANSCRIPT  agent=${a.id}`) + TAG, bar("~"));
 }
 
-function renderBlocks(content) {
+function renderBlocks(content, image) {
   if (content == null) return "";
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return JSON.stringify(content, null, 2);
@@ -529,6 +665,7 @@ function renderBlocks(content) {
     .map((b) => {
       if (!b) return "";
       if (b.type === "text") return b.text;
+      if ((b.type === "image" || b.type === "document") && image) return image(b);
       if (b.type === "image") return `[image: ${(b.source && b.source.media_type) || "binary"} — not included]`;
       if (b.type === "document") return `[document: ${(b.source && b.source.media_type) || "binary"} — not included]`;
       if (b.type === "tool_reference") return `[tool reference: ${b.tool_name || ""}]`;
@@ -638,18 +775,33 @@ function inConfigDir(p) {
 //   null when it is not a regular file. Only regular files inside the project folder are
 //   read; no links are followed; network/device paths are never touched.
 function readProjectFile(p, cwd) {
+  const r = readFileUnder(p, [cwd || "."], { maxBytes: 5 * 1024 * 1024, outside: "[not included: outside the project folder]" });
+  if (!r || r.note) return r;
+  if (r.buf.includes(0)) return { note: "[not included: binary content]" };
+  return { content: r.buf.toString("utf8").replace(/^\uFEFF/, "") };
+}
+
+// Multimedia: an image file Claude presented, from the project folder or this session's
+// scratchpad folder only, through the same gate (binary allowed, 20 MB at most).
+function readImageFile(p, roots) {
+  return readFileUnder(p, roots, { maxBytes: 20 * 1024 * 1024, outside: "[not included: outside the project folder and this session's scratchpad folder]" });
+}
+
+// Returns { buf }, { note } or null. The file must be a regular file inside one of roots
+// (the first root resolves relative paths), with every check below.
+function readFileUnder(p, roots, { maxBytes, outside }) {
   if (typeof p !== "string" || !p) return null;
   if (isNetworkPath(p)) return { note: "[not included: network or device path — not accessed]" };
-  const abs = path.resolve(cwd || ".", p);
+  const abs = path.resolve(roots[0] || ".", p);
   if (isNetworkPath(abs)) return { note: "[not included: network or device path — not accessed]" };
-  const root = path.resolve(cwd || ".");
+  const root = roots.map((r) => path.resolve(r || ".")).find((r) => isInsideDir(r, abs)) || path.resolve(roots[0] || ".");
   const name = path.basename(abs);
   if (inConfigDir(abs)) return { note: "[not included: Claude configuration/memory file]" };
   if (/[\\/]Claude Handoffs[\\/]/i.test(abs)) return { note: "[not included: it is itself a handoff export]" };
   if (SECRET_NAME.test(name) || SENSITIVE_FILE.test(abs)) return { note: "[not included: file name suggests credentials or private data]" };
   // NTFS alternate data streams (file.md:stream) are not ordinary project files.
   if (process.platform === "win32" && abs.indexOf(":", 2) >= 0) return { note: "[not included: alternate data stream]" };
-  if (!isInsideDir(root, abs)) return { note: "[not included: outside the project folder]" };
+  if (!isInsideDir(root, abs)) return { note: outside };
   let st;
   try {
     st = fs.lstatSync(abs);
@@ -672,7 +824,8 @@ function readProjectFile(p, cwd) {
   // link can make a file outside the project appear inside it, so those are refused.
   let fd, buf;
   try {
-    fd = fs.openSync(real, "r");
+    // No link is followed at open, and a FIFO swapped in cannot block the hook.
+    fd = fs.openSync(real, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
     const fst = fs.fstatSync(fd, { bigint: true });
     if (!fst.isFile()) return null;
     // After opening, resolve the path again and check that it is still inside the project and
@@ -681,7 +834,7 @@ function readProjectFile(p, cwd) {
     const ast = fs.statSync(again, { bigint: true });
     if (!isInsideDir(realRoot, again) || ast.ino !== fst.ino || ast.dev !== fst.dev) return { note: "[not included: file changed while it was being read]" };
     if (fst.nlink > 1n) return { note: "[not included: file has several hard links]" };
-    if (fst.size > 5n * 1024n * 1024n) return { note: `[not included: ${formatSize(Number(fst.size))} is larger than the 5 MB limit]` };
+    if (fst.size > BigInt(maxBytes)) return { note: `[not included: ${formatSize(Number(fst.size))} is larger than the ${maxBytes / 1048576} MB limit]` };
     buf = Buffer.alloc(Number(fst.size));
     let off = 0;
     while (off < buf.length) { const n = fs.readSync(fd, buf, off, buf.length - off, off); if (!n) break; off += n; }
@@ -691,8 +844,7 @@ function readProjectFile(p, cwd) {
   } finally {
     if (fd !== undefined) try { fs.closeSync(fd); } catch {}
   }
-  if (buf.includes(0)) return { note: "[not included: binary content]" };
-  return { content: buf.toString("utf8").replace(/^\uFEFF/, "") };
+  return { buf };
 }
 
 // ---------------------------------------------------------------------------------------
@@ -936,6 +1088,19 @@ function writeUnique(dir, base, text) {
   throw new Error("could not find a free file name");
 }
 
+// Same rules as writeUnique, for the multimedia formats: returns the new file and an open fd.
+function openUnique(dir, base, ext) {
+  for (let n = 1; n < 1000; n++) {
+    const f = path.join(dir, n === 1 ? `${base}.${ext}` : `${base}_${n}.${ext}`);
+    try {
+      return { file: f, fd: fs.openSync(f, "wx", 0o600) };
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+    }
+  }
+  throw new Error("could not find a free file name");
+}
+
 // ---------------------------------------------------------------------------------------
 // Clipboard (`/handoff ... copy` only)
 // ---------------------------------------------------------------------------------------
@@ -1026,7 +1191,7 @@ function formatSize(bytes) {
   return u === 0 ? `${bytes} bytes` : `${v.toFixed(1)} ${units[u]} (${bytes.toLocaleString("en-US")} bytes)`;
 }
 
-module.exports = { exportHandoff, detectMode, isGenuinePrompt, redact, readProjectFile, isNetworkPath, safeName, resultMessage, desktopDirForTest: desktopDir, clipboardProgram, copyToClipboard };
+module.exports = { exportHandoff, detectMode, isGenuinePrompt, redact, readProjectFile, readImageFile, isNetworkPath, safeName, resultMessage, desktopDirForTest: desktopDir, clipboardProgram, copyToClipboard };
 
 if (require.main === module) {
   try {

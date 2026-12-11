@@ -39,3 +39,9 @@ jobs:
         run: node tests/clipboard-test.js
         env:
           HANDOFF_TEST_REAL_CLIPBOARD: "1"
+      # html/pdf (v1.2.0): a quarter-size synthetic copy of the largest session seen (about
+      # 100 MB, 209 images), timed against the hook's 60 s limit on each runner.
+      - name: Large-session benchmark (quarter size)
+        run: node tests/media-bench.js
+        env:
+          HANDOFF_BENCH_SCALE: "0.25"

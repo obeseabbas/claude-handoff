@@ -3,7 +3,8 @@
 # 1. Builds a real Claude Code session against the local mock API (mock-api.js):
 #    two turns with a file write, read, edit, a subagent report, a report.md, a thinking
 #    block and a fake secret.
-# 2. Runs `/handoff`, `/handoff all`, `/handoff clean` and `/handoff clean all` through the
+# 2. Runs `/handoff`, `/handoff all`, `/handoff clean` and `/handoff clean all` (and, below,
+#    the eight html/pdf commands) through the
 #    real installed hook and counts the model requests the mock receives (must be 0).
 # 3. Checks the exported files, then runs the redaction and five-subagent fixture tests.
 # Exports go to <workdir>/handoffs (HANDOFF_OUT_DIR), not the Desktop. Claude Code uses a
@@ -88,6 +89,16 @@ if [ "${HANDOFF_TEST_REAL_CLIPBOARD:-0}" = 1 ]; then
   [ "$(grep -c /v1/messages "$LOG")" = "$before_copy" ] && ok "no model request during /handoff clean copy" || bad "model request during /handoff clean copy"
   grep -q "Copied to the clipboard" h6.txt && ok "clean copy reports the copy" || bad "clean copy did not report a copy"
 fi
+
+# html and pdf (v1.2.0): all eight multimedia commands, with no model request.
+before_media=$(grep -c /v1/messages "$LOG")
+i=7
+for c in "html" "all html" "clean html" "clean all html" "pdf" "all pdf" "clean pdf" "clean all pdf"; do
+  claude -p --model claude-sonnet-5-5 --resume "$SID" "/handoff $c" < /dev/null > h$i.txt 2>&1; echo "--- /handoff $c printed:"; cat h$i.txt
+  grep -qE "\.(html|pdf)" h$i.txt && grep -q "images are not redacted" h$i.txt && ok "/handoff $c wrote a multimedia export" || bad "/handoff $c did not write a multimedia export"
+  i=$((i+1))
+done
+[ "$(grep -c /v1/messages "$LOG")" = "$before_media" ] && ok "no model request during the eight html/pdf commands" || bad "model request during html/pdf commands"
 
 echo; node "$HERE/redact-test.js" || fail=1
 echo; node "$HERE/clean-test.js" | grep -v "^PASS" || true

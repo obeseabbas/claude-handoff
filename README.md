@@ -73,12 +73,32 @@ On Linux, the program must be installed in `/usr/bin`, `/bin`, `/usr/local/bin` 
 
 > **Clipboard privacy.** Once copied, the export is outside handoff's control. Clipboard history (Windows **Win+V**, clipboard managers on Linux and macOS) can keep it after you paste, and clipboard sync (Windows cloud clipboard, Apple Universal Clipboard, some clipboard managers) can send it to your other devices or a cloud service. Other programs running as you can read the clipboard, and on X11 so can any program with access to your display. Redaction is pattern-based, so read the export before you paste it anywhere.
 
+**Images: HTML and PDF exports (optional).** Add `html` or `pdf` to any command to get **one file with the session's images in it**, instead of a `.txt` file plus separate pictures:
+
+| Command | What you get |
+|---|---|
+| `/handoff html`, `/handoff all html` | Full export as one self-contained `.html` file, images embedded where they occurred |
+| `/handoff clean html`, `/handoff clean all html` | Clean export as `.html`, with a selection of images (below) |
+| `/handoff pdf`, `/handoff all pdf`, `/handoff clean pdf`, `/handoff clean all pdf` | The same, printed to a `.pdf` by a browser already installed on your computer |
+
+- **Which images.** Images you pasted or attached; screenshots and images Claude viewed with its tools (full modes); and files Claude sent you with SendUserFile. Each has a caption: what it is, which tool produced it, the file name, the time, its size and dimensions, and where the bytes came from.
+  - Images stored in the transcript are used as Claude saw them. A file Claude sent you is not stored in the transcript: handoff uses the copy Claude viewed if there is one, otherwise the file as it is on disk now, labelled as such. It reads such files only from the project folder and from the **current session's** scratchpad folder, with the same protections as other files. A file that has gone, or is anywhere else, is listed as unavailable with the reason.
+  - Repeated images are embedded once; later repeats link to the first.
+- **Clean mode** keeps your images, images Claude sent you, final visual deliverables (the last view of an image file the session created or changed), and the screenshots behind Claude's replies (the last screenshot before a reply, if nothing changed the page in between; at most 8, plus one per subagent). Other screenshots are left out, and the message says how many.
+- **PDF** needs Microsoft Edge, Google Chrome, Chromium or Brave, installed in its standard location. handoff runs it headless with a new empty profile (none of your browsing data, cookies or extensions), with networking disabled, and deletes everything it created afterwards. If no browser is found, or printing fails or runs out of time, you get the `.html` file instead and the message says why. Nothing is downloaded or installed.
+- **For ChatGPT, prefer PDF.** A PDF carries the images as pictures and its text is searchable. An HTML file may be read as text only (the images then become unreadable base64). If you have only the HTML, open it in any browser and choose **Print → Save as PDF**; the layout is made for this.
+- `copy` cannot be combined with `html` or `pdf`: the clipboard only ever receives text.
+
+> **Images are not redacted.** Text that looks like a credential is redacted, but images are embedded as they are. Screenshots and pictures can show passwords, API keys, tokens, emails, names or anything else that was on screen. Every HTML and PDF export says so at the top. Look through the images before you share the file. (Metadata such as EXIF, GPS and comments is removed from embedded images.)
+
+[`examples/sample-full.pdf`](examples/sample-full.pdf) and [`examples/sample-clean.pdf`](examples/sample-clean.pdf), with their `.html` versions, are exports of a synthetic session with a wireframe, screenshots, a diagram and a chart.
+
 A *task* starts at the last prompt you typed and runs to the end of Claude's response. Tool results, background notifications, subagent reports and earlier `/handoff` commands never count as the start of a task.
 
 Files are saved as UTF-8 text in a `Claude Handoffs` folder on your Desktop:
 
 ```
-<project>_<YYYY-MM-DD>_<HH-mm-ss>[_all][_clean].txt
+<project>_<YYYY-MM-DD>_<HH-mm-ss>[_all][_clean].txt   (.html or .pdf with html or pdf)
 ```
 
 When it finishes, Claude Code shows only where the file went and how big it is:
@@ -91,7 +111,7 @@ Original export: 5.3 MB (5,546,854 bytes)
 Reduction: 94.1%
 ```
 
-With `copy`, one more line says `Copied to the clipboard (…)`, or starts with `Warning: NOT copied to the clipboard:` and gives the reason.
+With `copy`, one more line says `Copied to the clipboard (…)`, or starts with `Warning: NOT copied to the clipboard:` and gives the reason. With `html` or `pdf`, the message gives the size, the number of images embedded, repeated, unavailable and left out, whether the PDF was printed, and the image warning.
 
 See [`examples/clean-export.txt`](examples/clean-export.txt) for a complete clean export of a synthetic five-agent task.
 
@@ -156,7 +176,7 @@ This is a summary. [SECURITY.md](SECURITY.md) has the details, and [SECURITY_AUD
 | Path | Change |
 |---|---|
 | `settings.json` | Two hook entries are added: `UserPromptSubmit`, and `UserPromptExpansion` with matcher `handoff`. No other setting changes; the file is rewritten as 2-space JSON. A byte-exact backup, `settings.json.bak-handoff-<time>`, is written first. |
-| `hooks/handoff/` | `handoff.js`, `clean.js`, and `.handoff-manifest.json` (SHA-256 hashes of the installed files, used to recognise handoff's unchanged files) |
+| `hooks/handoff/` | `handoff.js`, `clean.js`, `media.js`, and `.handoff-manifest.json` (SHA-256 hashes of the installed files, used to recognise handoff's unchanged files) |
 | `skills/handoff/SKILL.md` | The `/` menu entry |
 
 The installer:
@@ -171,11 +191,12 @@ The installer:
   - Full modes also read the current contents of report files (`.md`, `.txt`, `.json`, `.yaml`, `.log`, …) that the session wrote successfully, or sent to you, inside the project folder.
   - Clean modes also read the project's README and status files, but only in a git project.
   - Files outside the project, linked files, hard-linked files, network paths, Claude's own config and memory folders, and files with credential-like names are listed, never read.
-- **Writes:** one new `.txt` file in `Desktop/Claude Handoffs` (or `HANDOFF_OUT_DIR`). On macOS and Linux it is readable only by you. It never overwrites an existing file.
+  - With `html` or `pdf`: images stored in the transcript, and image files Claude sent you, read only from the project folder or the current session's scratchpad folder (located from the session id, never from a path in the transcript). Images must be valid PNG, JPEG, GIF or WebP within size limits; SVG and PDF attachments are never embedded.
+- **Writes:** one new `.txt` (or `.html` / `.pdf`) file in `Desktop/Claude Handoffs` (or `HANDOFF_OUT_DIR`). On macOS and Linux it is readable only by you. It never overwrites an existing file.
 
 **What each mode includes:** see [Commands](#commands) and [What clean mode keeps](#what-clean-mode-keeps). Full modes include tool output verbatim. That covers command output, file contents Claude read, and web pages it fetched.
 
-**No network.** Exports make no network requests and no model requests. They start no other programs, with two exceptions, both run by absolute path with the export never passed as an argument or through a shell: on Windows, unless `HANDOFF_OUT_DIR` is set, each export reads the Desktop location from the registry with `reg.exe`; and with `copy`, the system clipboard program receives the export on its standard input.
+**No network.** Exports make no network requests and no model requests. They start no other programs, with three exceptions, all run by absolute path and never through a shell: on Windows, unless `HANDOFF_OUT_DIR` is set, each export reads the Desktop location from the registry with `reg.exe`; with `copy`, the system clipboard program receives the export on its standard input; and with `pdf`, a browser from its standard install location prints the export, with a temporary empty profile and every network request made to fail (tested: no connection is made). HTML exports contain no scripts and no external references, and a Content Security Policy blocks anything but the embedded images and the page's own style.
 
 **Redaction has limits.** Known credential formats are replaced with `[REDACTED]`:
 - provider API keys and tokens
@@ -258,7 +279,7 @@ This removes handoff's two hook entries, its scripts and its skill, and leaves e
 npm test
 ```
 
-There are no dependencies to install. Every test runs in temporary folders with synthetic data, never in your real Claude config. The suite runs four tests:
+There are no dependencies to install. Every test runs in temporary folders with synthetic data, never in your real Claude config. The suite runs six tests:
 
 - **`tests/redact-test.js`:** what must be redacted and what must be left alone.
 - **`tests/install-test.js`:** installs into a temporary config folder that already has user settings and other hooks, then checks they survive install, reinstall and uninstall unchanged.
@@ -269,13 +290,16 @@ There are no dependencies to install. Every test runs in temporary folders with 
   - installer ownership, failure and rollback
   - a check that no network, socket or child process is used during exports
 - **`tests/clipboard-test.js`:** the `copy` option: the parser, that nothing is started without `copy`, that the saved file's exact text reaches one trusted program by stdin with no shell, the failure warnings, and that a program planted in the project or `PATH` is never used. A preload stands in for the clipboard program, so the tests never touch your clipboard. `HANDOFF_TEST_REAL_CLIPBOARD=1` adds a real round trip on Windows and macOS (it overwrites your clipboard).
+- **`tests/media-test.js`:** the `html` and `pdf` exports of a synthetic session with every image source and hostile cases: image validation (malformed, truncated, polyglot and oversized images, 3,000 random mutations), metadata removal, HTML escaping and the allowed markup, the Content Security Policy, file access limits and links, the scratchpad rules, clean-mode selection, the unchanged text commands, and, where a browser is installed, the PDF and a check that printing makes no network connection.
+
+`node tests/media-bench.js` builds a synthetic 402 MB session with 836 images (shaped like the largest session we have seen) and times every multimedia command against the hook's 60-second limit.
 
 There is also an optional end-to-end test, `tests/run-test.sh`. It needs the `claude` CLI and bash. It installs the working tree into a throwaway Claude config folder. It then drives real Claude Code sessions against `tests/mock-api.js`, a local stand-in for the Anthropic API that counts requests, and checks that all four commands make **zero** model requests.
 
 You can also export any transcript directly:
 
 ```sh
-node src/handoff.js --transcript <session.jsonl> [--all] [--clean] [--cwd <project dir>] [--out <dir>]
+node src/handoff.js --transcript <session.jsonl> [--all] [--clean] [--html | --pdf] [--cwd <project dir>] [--out <dir>]
 ```
 
 ## Contributing
