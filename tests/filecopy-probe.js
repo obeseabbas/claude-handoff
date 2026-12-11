@@ -151,9 +151,7 @@ function osPaste(name, child) {
   if (process.platform === "win32") return run(PS, ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-Command", "-"], { input: [
     "Add-Type -AssemblyName System.Windows.Forms",
     "$ws = New-Object -ComObject WScript.Shell",
-    "for ($i = 0; $i -lt 20 -and -not $p; $i++) {",
-    `$p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match '${name === "firefox" ? "firefox" : name === "edge" ? "msedge" : "chrome"}' } | Select-Object -First 1`,
-    "if (-not $p) { Start-Sleep -Milliseconds 500 } }",
+    `$p = $null; for ($i = 0; $i -lt 20 -and -not $p; $i++) { $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match '${name === "firefox" ? "firefox" : name === "edge" ? "msedge" : "chrome"}' } | Select-Object -First 1; if (-not $p) { Start-Sleep -Milliseconds 500 } }`,
     "if ($p) { [void]$ws.AppActivate($p.Id) }",
     "Start-Sleep -Milliseconds 800",
     "[System.Windows.Forms.SendKeys]::SendWait('^v')",
@@ -162,7 +160,7 @@ function osPaste(name, child) {
     const app = { firefox: "Firefox", safari: "Safari", chrome: "Google Chrome", edge: "Microsoft Edge" }[name];
     return run("/usr/bin/osascript", ["-e", `tell application "${app}" to activate`, "-e", "delay 0.8", "-e", 'tell application "System Events" to keystroke "v" using command down']);
   }
-  const cls = { firefox: "firefox", chrome: "google-chrome", edge: "microsoft-edge" }[name] || name;
+  const cls = { firefox: "[Ff]irefox", chrome: "[Gg]oogle-chrome", edge: "[Mm]icrosoft-edge|msedge" }[name] || name;
   let w;
   for (let i = 0; i < 20 && !w; i++) { w = run("/usr/bin/xdotool", ["search", "--onlyvisible", "--class", cls]).out.split("\n").filter(Boolean).pop(); if (!w) spawnSync("/bin/sleep", ["0.5"]); }
   if (!w) return { status: 1, err: "no window" };
