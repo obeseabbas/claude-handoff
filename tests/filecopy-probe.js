@@ -86,8 +86,8 @@ const browsers = {
 }[process.platform];
 const keyBrowsers = {
   win32: { chrome: browsers.chrome, edge: browsers.edge, firefox: "C:\\Program Files\\Mozilla Firefox\\firefox.exe" },
-  darwin: { chrome: browsers.chrome, firefox: "/Applications/Firefox.app/Contents/MacOS/firefox", safari: "/Applications/Safari.app/Contents/MacOS/Safari" },
-  linux: { chrome: browsers.chrome, firefox: "/usr/bin/firefox" },
+  darwin: { chrome: browsers.chrome, edge: browsers.edge, firefox: "/Applications/Firefox.app/Contents/MacOS/firefox", safari: "/Applications/Safari.app/Contents/MacOS/Safari" },
+  linux: { chrome: browsers.chrome, edge: browsers.edge, firefox: "/usr/bin/firefox" },
 }[process.platform];
 
 function pasteIn(exe, label) {
@@ -151,7 +151,9 @@ function osPaste(name, child) {
   if (process.platform === "win32") return run(PS, ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-Command", "-"], { input: [
     "Add-Type -AssemblyName System.Windows.Forms",
     "$ws = New-Object -ComObject WScript.Shell",
+    "for ($i = 0; $i -lt 20 -and -not $p; $i++) {",
     `$p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match '${name === "firefox" ? "firefox" : name === "edge" ? "msedge" : "chrome"}' } | Select-Object -First 1`,
+    "if (-not $p) { Start-Sleep -Milliseconds 500 } }",
     "if ($p) { [void]$ws.AppActivate($p.Id) }",
     "Start-Sleep -Milliseconds 800",
     "[System.Windows.Forms.SendKeys]::SendWait('^v')",
@@ -161,7 +163,8 @@ function osPaste(name, child) {
     return run("/usr/bin/osascript", ["-e", `tell application "${app}" to activate`, "-e", "delay 0.8", "-e", 'tell application "System Events" to keystroke "v" using command down']);
   }
   const cls = { firefox: "firefox", chrome: "google-chrome", edge: "microsoft-edge" }[name] || name;
-  const w = run("/usr/bin/xdotool", ["search", "--onlyvisible", "--class", cls]).out.split("\n").filter(Boolean).pop();
+  let w;
+  for (let i = 0; i < 20 && !w; i++) { w = run("/usr/bin/xdotool", ["search", "--onlyvisible", "--class", cls]).out.split("\n").filter(Boolean).pop(); if (!w) spawnSync("/bin/sleep", ["0.5"]); }
   if (!w) return { status: 1, err: "no window" };
   run("/usr/bin/xdotool", ["windowfocus", "--sync", w]);
   return run("/usr/bin/xdotool", ["key", "--window", w, "ctrl+v"]);
@@ -185,7 +188,7 @@ async function keystrokePaste(name, exe) {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   pageUrl = `http://127.0.0.1:${server.address().port}/paste.html`;
   console.log("platform", process.platform, os.release(), "node", process.version);
-  for (const [name, exe] of Object.entries(browsers)) {
+  for (const [name, exe] of Object.entries(process.env.PROBE_KEYSTROKE_ONLY ? {} : browsers)) {
     if (!fs.existsSync(exe)) { log({ browser: name, skipped: "not installed" }); continue; }
     const v = run(exe, ["--version"]).out;
     for (const [setter, set] of Object.entries(setters)) {
@@ -203,7 +206,10 @@ async function keystrokePaste(name, exe) {
   const [setter1, set1] = Object.entries(setters)[0];
   for (const [name, exe] of Object.entries(keyBrowsers)) {
     if (!fs.existsSync(exe)) { log({ mode: "keystroke", browser: name, skipped: "not installed" }); continue; }
-    for (const [kind, file] of Object.entries(files)) {
+    // Warm-up: the first launch of a browser on a fresh machine is slow (profile creation).
+    lastResult = null; set1(files.html); await keystrokePaste(name, exe);
+    const reps = Number(process.env.PROBE_REPS || 1);
+    for (let rr = 0; rr < reps; rr++) for (const [kind, file] of Object.entries(files)) {
       const s = set1(file);
       const got = await keystrokePaste(name, exe);
       const f = (got.files || [])[0];
