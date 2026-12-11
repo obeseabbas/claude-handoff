@@ -313,6 +313,7 @@ check("clean: the file inventory and report files cover the whole range", () => 
   assert.ok(has(r3.text, "button.js", "REPORT.md", "REPORT-FILE-CONTENT"));
 });
 check("clean 3 copy: the clipboard (captured) receives exactly the saved file", () => {
+  if (!H.clipboardProgram().file) return "skip: no clipboard program here (a desktop without a graphical session)";
   const s = withAgent();
   const r = run(s, "clean 3 copy");
   assert.strictEqual(r.clips.length, 1);
