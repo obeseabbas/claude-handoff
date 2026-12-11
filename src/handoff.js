@@ -792,9 +792,24 @@ function readImageFile(p, roots) {
 function readFileUnder(p, roots, { maxBytes, outside }) {
   if (typeof p !== "string" || !p) return null;
   if (isNetworkPath(p)) return { note: "[not included: network or device path — not accessed]" };
-  const abs = path.resolve(roots[0] || ".", p);
+  let abs = path.resolve(roots[0] || ".", p);
   if (isNetworkPath(abs)) return { note: "[not included: network or device path — not accessed]" };
-  const root = roots.map((r) => path.resolve(r || ".")).find((r) => isInsideDir(r, abs)) || path.resolve(roots[0] || ".");
+  const resolved = roots.map((r) => path.resolve(r || "."));
+  let root = resolved.find((r) => isInsideDir(r, abs));
+  if (!root && resolved.length > 1) {
+    // The same folder can be written differently (a Windows 8.3 short name such as RUNNER~1,
+    // or macOS /var for /private/var). Only the containing folder is resolved; the file name
+    // itself is not, so every check below still applies to it.
+    try {
+      const dir = fs.realpathSync.native(path.dirname(abs));
+      for (const r of resolved) {
+        let rr;
+        try { rr = fs.realpathSync.native(r); } catch { continue; }
+        if (isInsideDir(rr, dir) || path.relative(rr, dir) === "") { root = rr; abs = path.join(dir, path.basename(abs)); break; }
+      }
+    } catch {}
+  }
+  root = root || resolved[0];
   const name = path.basename(abs);
   if (inConfigDir(abs)) return { note: "[not included: Claude configuration/memory file]" };
   if (/[\\/]Claude Handoffs[\\/]/i.test(abs)) return { note: "[not included: it is itself a handoff export]" };

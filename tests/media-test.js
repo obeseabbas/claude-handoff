@@ -324,9 +324,21 @@ check("html: a scratchpad folder that is a link or junction is not used", () => 
   const h2 = run(s2, "/handoff html").body.toString("utf8");
   assert.ok(!embeddedHashes(h2).has(sanitizedHash(s2.img.final)), "linked scratchpad followed");
 });
+check("html: scratchpad found when the temporary folder is written differently (Windows 8.3 short names)", () => {
+  if (!WIN) return "skip: Windows only (macOS /var vs /private/var is covered on macOS by the scratchpad checks above)";
+  const base = fs.mkdtempSync(path.join(tmp, "long folder name with spaces-"));
+  const s = buildSession(base);
+  const r0 = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:HANDOFF_LONG).ShortPath"], { encoding: "utf8", env: { ...process.env, HANDOFF_LONG: s.tmp } });
+  const short = (r0.stdout || "").trim();
+  if (!short || short.toLowerCase() === s.tmp.toLowerCase()) return "skip: 8.3 names are disabled on this volume";
+  const esc = (p) => JSON.stringify(p).slice(1, -1);
+  fs.writeFileSync(s.tr, fs.readFileSync(s.tr, "utf8").split(esc(s.tmp)).join(esc(short)));
+  const r = run(s, "/handoff all html", { env: { TMP: short, TEMP: short } });
+  assert.ok(embeddedHashes(r.body.toString("utf8")).has(sanitizedHash(s.img.final)), "scratchpad file via short path");
+});
 check("scratchpad: only UUID session ids, only inside <temp>/claude", () => {
   const s = fresh();
-  assert.deepStrictEqual(M.scratchpadDirs([SESSION], s.tmp).map((d) => fs.realpathSync(d)), [fs.realpathSync(s.scratch)]);
+  assert.deepStrictEqual(M.scratchpadDirs([SESSION], s.tmp).map((d) => fs.realpathSync.native(d)), [fs.realpathSync.native(s.scratch)]);
   assert.deepStrictEqual(M.scratchpadDirs(["../../etc", "x", "", null, "*"], s.tmp), []);
   assert.deepStrictEqual(M.scratchpadDirs([SESSION], path.join(s.tmp, "nope")), []);
 });
@@ -416,6 +428,13 @@ check("text: /handoff and /handoff clean still write .txt with image placeholder
 // PDF
 // =========================================================================================
 const browser = M.findBrowser();
+console.log("INFO  browser: " + (browser.file || browser.why));
+if (!WIN && process.env.CI) {
+  for (const d of ["/usr/bin", "/opt/google/chrome", "/Applications/Google Chrome.app/Contents/MacOS"]) for (const n of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "Google Chrome"]) {
+    const p = path.join(d, n);
+    try { const real = fs.realpathSync(p), st = fs.statSync(real); console.log(`INFO  ${p} -> ${real} uid=${st.uid} mode=${(st.mode & 0o7777).toString(8)}`); } catch {}
+  }
+}
 check("browser: only standard install locations are trusted", () => {
   if (WIN) {
     for (const pf of ["E:\\repo", "C:\\Users\\x\\Program Files", "\\\\server\\Program Files", "C:\\Program Files\\..\\Users\\x", "Program Files"]) {
@@ -458,7 +477,8 @@ check("pdf: no browser falls back to HTML and says so", () => {
   const old = new Date(Date.now() - 3600000);
   fs.utimesSync(stale, old, old);
   const r = run(s, "/handoff pdf", { env: withoutVars(env, []), trap: true });
-  assert.ok(!fs.existsSync(stale) && fs.existsSync(recent), "stale temporary folder removed, recent one kept");
+  assert.ok(fs.existsSync(recent), "recent temporary folder kept");
+  assert.ok(!fs.existsSync(stale), "stale temporary folder removed (mtime " + (fs.existsSync(stale) ? new Date(fs.statSync(stale).mtimeMs).toISOString() : "-") + ", tmp " + s.tmp + ")");
   assert.ok(r.file.endsWith(".html"), r.reason);
   assert.match(r.reason, /PDF was NOT created/);
   assert.strictEqual(r.trap, "", "no process started");
