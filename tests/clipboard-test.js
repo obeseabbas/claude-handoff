@@ -198,7 +198,7 @@ check("usage message mentions copy; a typo is still blocked without exporting", 
   assert.deepStrictEqual(r.calls, []);
 });
 
-// Optional, never in CI: copies a synthetic export to the REAL clipboard and checks it by
+// Optional (CI runs it; locally only when asked): copies a synthetic export to the REAL clipboard and checks it by
 // reading back only what was just written. Overwrites your clipboard.
 check("real clipboard round trip (HANDOFF_TEST_REAL_CLIPBOARD=1 only)", () => {
   if (process.env.HANDOFF_TEST_REAL_CLIPBOARD !== "1") return "skip";
@@ -209,7 +209,7 @@ check("real clipboard round trip (HANDOFF_TEST_REAL_CLIPBOARD=1 only)", () => {
     ? spawnSync("powershell.exe", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::Out.Write((Get-Clipboard -Raw))"], { encoding: "utf8", maxBuffer: 64e6 }).stdout
     : process.platform === "darwin"
       ? spawnSync("/usr/bin/pbpaste", [], { encoding: "utf8", maxBuffer: 64e6, env: { ...process.env, LC_ALL: "en_US.UTF-8" } }).stdout
-      : null;
+      : spawnSync("xclip", ["-selection", "clipboard", "-out"], { encoding: "utf8", maxBuffer: 64e6 }).stdout || null; // test-only read-back
   if (read === null) return "skip";
   assert.strictEqual(read, WIN ? text.replace(/\n/g, "\r\n") : text);
 });

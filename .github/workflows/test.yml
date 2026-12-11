@@ -26,3 +26,16 @@ jobs:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
       - run: npm test
+      # copy (v1.1.0): a real clipboard round trip on each runner (no personal clipboard here).
+      # Linux runners have no graphical session: give the test a virtual X display and xclip
+      # (CI-only packages; handoff itself has no dependencies).
+      - name: Clipboard round trip (Linux, X11)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xclip xvfb
+          xvfb-run -a env HANDOFF_TEST_REAL_CLIPBOARD=1 node tests/clipboard-test.js
+      - name: Clipboard round trip (Windows, macOS)
+        if: runner.os != 'Linux'
+        run: node tests/clipboard-test.js
+        env:
+          HANDOFF_TEST_REAL_CLIPBOARD: "1"
