@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 — unreleased
+## 1.1.0 — 2026-12-11
 
 - **New: `copy`.** Add `copy` to any command (`/handoff copy`, `/handoff all copy`, `/handoff clean copy`, `/handoff clean all copy`) to also copy the saved export's full, redacted text to the clipboard. It is off unless you ask for it. The file is saved exactly as before; if copying fails, it is still saved and a warning says why.
   - Windows uses `%SystemRoot%\System32\clip.exe`, macOS `/usr/bin/pbcopy`, Linux `wl-copy`, `xclip` or `xsel` from fixed system folders only. Each is run by absolute path, gets the text on standard input, and never through a shell. The clipboard is never read.
