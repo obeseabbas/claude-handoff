@@ -431,8 +431,8 @@ function skillText() {
   return [
     "---",
     "name: handoff",
-    'description: Export this session\'s transcript to a .txt file in "Claude Handoffs" on the Desktop. /handoff = latest task, full; /handoff all = whole session, full; /handoff clean = latest task, compact (prompts, assistant text, subagent reports, file inventory, report/status files); /handoff clean all = whole session, compact. Add a number for the latest N tasks (e.g. /handoff 3, /handoff clean 5 pdf). Add copy (e.g. /handoff clean copy) to also copy the saved export to the clipboard, or html / pdf (e.g. /handoff clean pdf) to export one file with the session\'s images instead. Runs locally through a hook; no model request.',
-    'argument-hint: "[clean] [all | N] [copy | html | pdf]"',
+    'description: Export this session\'s transcript to a .txt file in "Claude Handoffs" on the Desktop. /handoff = latest task, full; /handoff all = whole session, full; /handoff clean = latest task, compact (prompts, assistant text, subagent reports, file inventory, report/status files); /handoff clean all = whole session, compact. Add a number for the latest N tasks (e.g. /handoff 3, /handoff clean 5 pdf). Add html / pdf (e.g. /handoff clean pdf) to export one file with the session\'s images instead, and copy to also copy the export to the clipboard: the text, or with html / pdf the file itself, ready to paste as an attachment (e.g. /handoff clean 3 copy pdf). Runs locally through a hook; no model request.',
+    'argument-hint: "[clean] [all | N] [copy] [html | pdf]"',
     "disable-model-invocation: true",
     "---",
     "",

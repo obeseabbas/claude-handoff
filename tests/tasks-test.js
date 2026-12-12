@@ -124,7 +124,7 @@ check("parser: one positive whole number with any other words, in any order", ()
 });
 check("parser: zero, negatives, decimals, signs, exponents, leading zeros, duplicates, all + N and oversized numbers are refused", () => {
   const m = (a) => H.detectMode({ hook_event_name: "UserPromptExpansion", command_name: "handoff", command_args: a });
-  for (const a of ["0", "00", "-3", "+3", "3.5", ".5", "1e3", "0x10", "03", "3,000", "10000", "99999999999999999999999999999999", "2 2", "2 3", "all 3", "3 all", "clean all 2", "٣", "3tasks", "3 copy pdf", "1".repeat(300)]) {
+  for (const a of ["0", "00", "-3", "+3", "3.5", ".5", "1e3", "0x10", "03", "3,000", "10000", "99999999999999999999999999999999", "2 2", "2 3", "all 3", "3 all", "clean all 2", "٣", "3tasks", "3 copy pdf 4", "1".repeat(300)]) {
     assert.strictEqual(m(a), "usage", JSON.stringify(a));
   }
 });

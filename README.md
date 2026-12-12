@@ -17,6 +17,8 @@ A zero-token Claude Code utility that turns entire development tasks into portab
 
 **One command. One file. Zero additional inference tokens.**
 
+**New in 1.4: paste the PDF straight into ChatGPT.** `/handoff clean 3 copy pdf` saves the PDF and copies **the file itself** to the clipboard: switch to ChatGPT and press Ctrl+V to attach it. See [Copying a PDF or HTML file](#copying-a-pdf-or-html-file-as-an-attachment).
+
 **New in 1.2: images in the same file.** `/handoff pdf` and `/handoff html` export the task **with its screenshots, diagrams and pictures embedded where they happened**, so ChatGPT gets text and images in one upload. See [Multimedia exports](#multimedia-exports-images-in-one-file).
 
 **94.1% smaller exports** in a real five-agent engineering session, with all five final agent reports preserved.
@@ -71,7 +73,7 @@ handoff installs once for your user account, so it works in every project and wi
 - The number must be a whole number from 1 to 9999, written with digits. Refused, with an explanation: `0`, negative numbers, decimals, `+3`, `03`, two numbers (`/handoff 2 3`), and `all` with a number (`/handoff all 3`: `all` already means every task). Without a number, every command works exactly as before.
 - A number works with `clean`, `copy`, `html` and `pdf`, in any order: `/handoff 2`, `/handoff 3 clean`, `/handoff clean 3 copy`, `/handoff html 4`, `/handoff clean 5 pdf`. The same limits apply as without a number: redaction is pattern-based and can miss secrets, images are not redacted, and the clipboard and PDF limits below are unchanged. A longer range simply contains more of them, so check the export before you share it.
 
-**Copying to the clipboard (optional).** Add `copy` to any command to also copy the saved export to the clipboard, ready to paste: `/handoff copy`, `/handoff all copy`, `/handoff clean copy`, `/handoff clean all copy`. The file is saved exactly as without `copy`; then its full text (already redacted) is copied. Nothing is copied unless you add `copy`, and handoff never reads what is on your clipboard. If copying fails, the file is still saved and the message says why:
+**Copying to the clipboard (optional).** Add `copy` to any command to also copy the saved export to the clipboard, ready to paste: `/handoff copy`, `/handoff all copy`, `/handoff clean copy`, `/handoff clean all copy`. The file is saved exactly as without `copy`; then its full text (already redacted) is copied. With `html` or `pdf`, the file itself is copied instead, ready to paste as an attachment (see [Copying a PDF or HTML file](#copying-a-pdf-or-html-file-as-an-attachment)). Nothing is copied unless you add `copy`, and handoff never reads what is on your clipboard. If copying fails, the file is still saved and the message says why:
 
 | System | Program used | Notes |
 |---|---|---|
@@ -110,9 +112,47 @@ Add `html` or `pdf` to any command to get **one file with the session's images i
 - **HTML fallback.** If no suitable browser is found (including when Edge is the only one and you have not opted in), the browser fails (for example, a Chromium on Linux that cannot start its sandbox; handoff never turns the sandbox off), or printing would not finish within Claude Code's 60-second hook limit, you get the `.html` export instead and the message says why. Open it in any browser and choose **Print → Save as PDF**: the print layout is built for this.
 - **For ChatGPT, prefer PDF.** A PDF carries the images as pictures and its text is searchable; ChatGPT answered questions about the sample PDFs' images correctly. An HTML file may be read as text only (the images then become unreadable base64).
 - **The count at the end** of the file and in the message says how many unique images are embedded, how many references repeat an image shown earlier (embedded once and linked), how many intermediate images clean mode omitted, and how many were unavailable.
-- `copy` cannot be combined with `html` or `pdf`: the clipboard only ever receives text.
 
 > **Images are not redacted.** Text that looks like a credential is redacted, but images are embedded as they are: redaction works on text and cannot see inside pictures. Screenshots can show passwords, API keys, tokens, emails, names, other open windows or anything else that was on screen. Every HTML and PDF export says so at the top, and so does the message. Look through every image before you share the file. (Metadata such as EXIF, GPS and comments is removed from embedded images.)
+
+### Copying a PDF or HTML file as an attachment
+
+Add `copy` to an `html` or `pdf` command to copy **the saved file itself** to the clipboard, the way **Copy** in File Explorer or Finder does. Then press **Ctrl+V** (**Cmd+V** on a Mac) in a chat or an upload box to attach it:
+
+```
+/handoff clean 3 copy pdf      /handoff copy pdf      /handoff clean all copy html
+```
+
+- **What is copied:** a reference to the saved file, not its text and not its path as text. The file is saved exactly as without `copy`. The words, `clean`, `all` and a number of tasks can be in any order.
+- **Keep the file until you have pasted it.** The clipboard points to the file on disk: if you move or delete it first, there is nothing to paste, and if someone else can write to the export folder they could swap it, so keep `HANDOFF_OUT_DIR` private (the default Desktop folder is).
+- **Pasted into a text box** instead of an upload, on Linux (and possibly macOS) you get the file's path, which includes your user name. On Windows, text boxes ignore it.
+- **If the PDF falls back to HTML,** the HTML file is copied, and the message says so: `Copied the HTML file to the clipboard (…). This is the HTML file, because the PDF was not created.`
+- **If copying fails,** the file is still saved and the message starts with `Warning: NOT copied to the clipboard:` and gives the reason.
+
+| System | How the file is copied | Notes |
+|---|---|---|
+| Windows | `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` (Windows PowerShell, built into Windows) | A fixed script puts a file-drop list on the clipboard. A system policy that restricts PowerShell (Constrained Language Mode, AppLocker, WDAC) makes it fail with a message; handoff never works around it. |
+| macOS | `/usr/bin/osascript` | A fixed script writes the file's URL to the pasteboard. |
+| Linux (X11) | `xclip` | The file's `file://` address as a `text/uri-list`. `xsel` cannot copy files. |
+| Linux (Wayland) | `wl-copy` | The same; **not yet verified with a browser** (see below). |
+
+**Where pasting the file has been verified.** On GitHub's test machines, handoff's own copy was followed by a real Ctrl+V / Cmd+V from the operating system into a test page, which received the file itself (name, type, size and contents; no path and no text), with Unicode, spaces and shell symbols in the path and a 20 MB file:
+
+| Browser | Windows 11 | macOS | Linux (X11) |
+|---|---|---|---|
+| Chrome | ✅ | ✅ | ✅ |
+| Edge | ✅ | ✅ (rarely a paste arrives empty: 1 in 24 in tests; press Cmd+V again) | not verified |
+| Firefox | ✅ | ✅ (occasionally a paste arrives empty: 1 to 2 in 24 in tests; press Cmd+V again) | ✅ |
+| Safari | — | ✅ | — |
+
+These results come from automated tests on a few machines, not a guarantee: browser updates and system settings can change how a pasted file is handled. If a paste does not attach the file, press Ctrl+V / Cmd+V again, or drag the saved file into the chat.
+
+**ChatGPT on the web:** checked by hand once, on Windows 11: `/handoff clean 3 copy pdf`, then Ctrl+V in ChatGPT's message box attached the PDF, and ChatGPT read all 11 pages. Automated tests cannot sign in to ChatGPT, so this is not re-checked on every change, or on macOS or Linux.
+
+**Not verified:**
+- **The ChatGPT desktop apps** and other non-browser apps.
+- **Linux on Wayland** (`wl-copy`): the clipboard contents are checked, but pasting into a browser is not. **Edge on Linux**: it does not open a window on the test machine.
+- Other websites accept pasted files only if they were built to.
 
 [`examples/sample-full.pdf`](examples/sample-full.pdf) and [`examples/sample-clean.pdf`](examples/sample-clean.pdf), with their `.html` versions, are exports of a synthetic session with a wireframe, screenshots, a diagram and a chart.
 
@@ -134,7 +174,7 @@ Original export: 5.3 MB (5,546,854 bytes)
 Reduction: 94.1%
 ```
 
-With a number of tasks, the line after the file name says how many tasks were exported (`Tasks: 3 (the latest 3)`, or `Tasks: 2 of 5 requested (only 2 in this session)`). With `copy`, one more line says `Copied to the clipboard (…)`, or starts with `Warning: NOT copied to the clipboard:` and gives the reason. With `html` or `pdf`, the message gives the size, the number of images embedded, repeated, unavailable and left out, whether the PDF was printed, and the image warning.
+With a number of tasks, the line after the file name says how many tasks were exported (`Tasks: 3 (the latest 3)`, or `Tasks: 2 of 5 requested (only 2 in this session)`). With `copy`, one more line says `Copied to the clipboard (…)` (with `html` or `pdf`: `Copied the PDF file to the clipboard (…)` or `Copied the HTML file …`), or starts with `Warning: NOT copied to the clipboard:` and gives the reason. With `html` or `pdf`, the message gives the size, the number of images embedded, repeated, unavailable and left out, whether the PDF was printed, and the image warning.
 
 See [`examples/clean-export.txt`](examples/clean-export.txt) for a complete clean export of a synthetic five-agent task.
 
@@ -219,7 +259,7 @@ The installer:
 
 **What each mode includes:** see [Commands](#commands) and [What clean mode keeps](#what-clean-mode-keeps). Full modes include tool output verbatim. That covers command output, file contents Claude read, and web pages it fetched.
 
-**No network.** Exports make no network requests and no model requests. They start no other programs, with three exceptions, all run by absolute path and never through a shell: on Windows, unless `HANDOFF_OUT_DIR` is set, each export reads the Desktop location from the registry with `reg.exe`; with `copy`, the system clipboard program receives the export on its standard input; and with `pdf`, a browser from its standard install location prints the export, with a temporary empty profile and every request made through the browser's own network stack made to fail (tested at operating-system level: with Chrome the browser opens no connection; Microsoft Edge is used only on request, because its Microsoft account sign-in can connect to Microsoft). HTML exports contain no scripts and no external references, and a Content Security Policy blocks anything but the embedded images and the page's own style.
+**No network.** Exports make no network requests and no model requests. They start no other programs, with three exceptions, all run by absolute path and never through a shell: on Windows, unless `HANDOFF_OUT_DIR` is set, each export reads the Desktop location from the registry with `reg.exe`; with `copy`, the system clipboard program receives the export on its standard input (with `html` or `pdf`, the saved file's path instead: Windows PowerShell on Windows, `osascript` on macOS, `xclip` or `wl-copy` on Linux); and with `pdf`, a browser from its standard install location prints the export, with a temporary empty profile and every request made through the browser's own network stack made to fail (tested at operating-system level: with Chrome the browser opens no connection; Microsoft Edge is used only on request, because its Microsoft account sign-in can connect to Microsoft). HTML exports contain no scripts and no external references, and a Content Security Policy blocks anything but the embedded images and the page's own style.
 
 **Redaction has limits.** Known credential formats are replaced with `[REDACTED]`:
 - provider API keys and tokens
@@ -314,6 +354,8 @@ There are no dependencies to install. Every test runs in temporary folders with 
   - installer ownership, failure and rollback
   - a check that no network, socket or child process is used during exports
 - **`tests/clipboard-test.js`:** the `copy` option: the parser, that nothing is started without `copy`, that the saved file's exact text reaches one trusted program by stdin with no shell, the failure warnings, and that a program planted in the project or `PATH` is never used. A preload stands in for the clipboard program, so the tests never touch your clipboard. `HANDOFF_TEST_REAL_CLIPBOARD=1` adds a real round trip on Windows and macOS (it overwrites your clipboard).
+- **`tests/filecopy-test.js`:** `copy` with `html` and `pdf`: the parser, that exactly the saved file (the HTML one when the PDF falls back) reaches one fixed system program, only as data (an environment variable, a separate argument or standard input), never as part of a script or command line; Unicode, spaces and shell symbols in the path; a large export; deleted, relative and network paths; failing, missing and timed-out programs; planted programs; and unchanged text `copy`. A preload stands in for the programs, so the tests never touch your clipboard.
+- **`tests/filepaste-test.js`** (GitHub Actions only, because it overwrites the clipboard): handoff's own copy, then a real Ctrl+V / Cmd+V into Chrome, Edge, Firefox and Safari on Windows, macOS and Linux, checking the page receives the file itself.
 - **`tests/media-test.js`:** the `html` and `pdf` exports of a synthetic session with every image source and hostile cases: image validation (malformed, truncated, polyglot and oversized images, 3,000 random mutations), metadata removal, HTML escaping and the allowed markup, the Content Security Policy, file access limits and links, the scratchpad rules, clean-mode selection, the unchanged text commands, and, where a browser is installed, the PDF and a check that printing makes no network connection.
 
 `node tests/media-bench.js` builds a synthetic 402 MB session with 836 images (shaped like the largest session we have seen) and times every multimedia command against the hook's 60-second limit.

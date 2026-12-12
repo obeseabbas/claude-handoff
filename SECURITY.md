@@ -51,7 +51,7 @@ Claude Code sends every prompt you type to `UserPromptSubmit` hooks before conta
 - **`/handoff …`:**
   - The hook exports the transcript locally and returns `decision: "block"`, so no model request is made.
   - A typo such as `/handoff please` gets a usage message and is blocked too.
-  - It starts another program only in three cases: `reg.exe` on Windows (see [What an export reads](#what-an-export-reads)), the clipboard program when you add `copy` (see [Clipboard (`copy`)](#clipboard-copy)), and a browser when you add `pdf` (see [Images](#images-html-and-pdf)).
+  - It starts another program only in three cases: `reg.exe` on Windows (see [What an export reads](#what-an-export-reads)), the clipboard program when you add `copy` (see [Clipboard (`copy`)](#clipboard-copy); with `html` or `pdf` that is Windows PowerShell on Windows and `osascript` on macOS), and a browser when you add `pdf` (see [Images](#images-html-and-pdf)).
 - **If the hook fails to start or times out** on the `/handoff` command, Claude Code blocks the command (`onFailure: "block"`).
 - **If hooks are not running at all,** `/handoff` reaches the model as an ordinary request carrying the skill's short text, which says nothing was exported. Hooks don't run when:
   - `disableAllHooks` is set
@@ -92,6 +92,12 @@ Each export writes one new `.txt` file (`.html` or `.pdf` with `html` or `pdf`),
 Only when you add `copy` (`/handoff copy`, `/handoff clean all copy`, …), after the file is saved:
 - **What is copied:** the saved file's full text, which is already redacted. Nothing else.
 - **How:** one system program, run by absolute path with the home folder as its working folder, receives the text on its standard input. The text is never passed as an argument, never goes through a shell and is never run. Windows uses `%SystemRoot%\System32\clip.exe`; macOS `/usr/bin/pbcopy`; Linux `wl-copy` (Wayland) or `xclip` / `xsel` (X11), only from `/usr/bin`, `/bin`, `/usr/local/bin` or `/run/current-system/sw/bin`, and only if the program's real file is owned by root and not writable by group or others. `PATH` and the project folder are never searched (see EXP-01 in [SECURITY_AUDIT.md](SECURITY_AUDIT.md)).
+- **With `html` or `pdf` (1.4.0): the file itself.** The clipboard receives a reference to the saved file (what a file manager's Copy puts there), never its contents or its path as text:
+  - **Windows:** `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -NonInteractive -STA -Command <fixed script>`. The script is a constant in `src/handoff.js` and uses .NET only (no cmdlets, so no module is loaded from `PSModulePath`, which is also set to the system module folder). The file's path is passed only in the environment variable `HANDOFF_CLIP_FILE`, never in the command line, so no part of a file or folder name is ever parsed as code. No `-ExecutionPolicy`, `-EncodedCommand` or other override is used: if a system policy restricts PowerShell (Constrained Language Mode, AppLocker, WDAC), copying fails and the message says so. The rest of the environment, including any PowerShell lockdown setting, is passed unchanged.
+  - **macOS:** `/usr/bin/osascript -l JavaScript -e <fixed script> <path>`. The path is a separate argument (always absolute, so it can never be read as an option) and is only ever used as data.
+  - **Linux:** `xclip -selection clipboard -t text/uri-list -in` or `wl-copy --type text/uri-list`, with the same trust rules as above, receiving the file's `file://` URL (percent-encoded, so a name cannot add lines) on standard input. Programs that read a `text/uri-list` as text see the path. `xsel` cannot copy files and is not used for them.
+  - Before any program runs, the export must still be a regular local file (not a link, a folder or a network path); if it was deleted, nothing is started. The clipboard keeps only the reference: a file moved, deleted or changed before you paste is what the paste gets (or nothing), so keep the export folder private. Pasted as text (on Linux, and possibly macOS), the reference is the file's path, including your user name.
+  - Out of scope, as for every program handoff starts: someone who already controls your environment variables (for example a CLR profiler or `SystemRoot` on Windows, `LD_PRELOAD` on Linux) can redirect any program you run. A repository cannot: programs are started by absolute path from the home folder, never looked up in `PATH` or the project.
 - **Never read:** handoff never reads the clipboard, so what you had copied before is replaced, not seen.
 - **Failure:** if no program is found, it fails or it takes longer than 20 seconds, the file is still saved and the message says `Warning: NOT copied to the clipboard` and why.
 - **Privacy risks you take on by copying:** the clipboard is shared by every program running as you, and many can read it; on X11, any program with access to the display can. Over SSH with X11 forwarding, the export goes to the clipboard of the computer you connected from. Clipboard history (Windows **Win+V**, clipboard managers) can keep the export after you paste it. Clipboard sync (Windows cloud clipboard, Apple Universal Clipboard, some Linux clipboard managers) can copy it to your other devices or to a cloud service. Turn these off, or don't use `copy`, if that matters for a given export.
@@ -128,7 +134,7 @@ Only when you add `html` or `pdf`. The text is the same redacted export as the `
 
 **What redaction cannot do for images.** Text redaction never looks inside images. A screenshot can show passwords, keys, tokens, personal data or other people's information. Every HTML and PDF export says so at the top and in the result message. Look at the images before sharing the file.
 
-**Clipboard.** `copy` cannot be combined with `html` or `pdf`; the clipboard only ever receives text.
+**Clipboard.** With `copy`, an `html` or `pdf` export is copied as a file reference (see [Clipboard (`copy`)](#clipboard-copy)). Anything that pastes it receives the whole file, images included, and images are not redacted.
 
 ## External communication
 

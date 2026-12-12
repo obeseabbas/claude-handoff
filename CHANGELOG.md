@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0 — 2026-12-12
+
+- **New: copy the PDF or HTML file itself.** `copy` now works with `html` and `pdf` (`/handoff clean 3 copy pdf`, `/handoff copy html`, with `clean`, `all` and a number of tasks in any order). The saved file is copied to the clipboard as a file attachment, as a file manager's Copy does, so Ctrl+V / Cmd+V in a chat or upload box attaches it. When the PDF falls back to HTML, the HTML file is copied and the message says so.
+  - Windows: Windows PowerShell from `%SystemRoot%\System32`, no profile, a fixed .NET-only script, the path in an environment variable. macOS: `/usr/bin/osascript` with a fixed script and the path as a separate argument. Linux: `xclip` or `wl-copy` with a `text/uri-list`.
+  - Verified on GitHub's test machines with a real keystroke and a test page: Chrome, Edge and Firefox on Windows; Chrome, Edge, Safari and Firefox on macOS (in Firefox, and rarely Edge, a paste occasionally arrives empty; pasting again works); Chrome and Firefox on Linux (X11). ChatGPT on the web: checked by hand once on Windows 11 (the pasted PDF attached, and all 11 pages were read). Not verified: the ChatGPT desktop apps, Linux on Wayland, Edge on Linux.
+  - If copying fails, the export is kept and the reason is given. Text `copy` is unchanged.
+- **Security:** on Windows, `copy` with `html` or `pdf` starts one more system program (Windows PowerShell). See [SECURITY.md](SECURITY.md#clipboard-copy) and the 1.4.0 review in [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
+- The skill's argument hint is now `[clean] [all | N] [copy] [html | pdf]`.
+- Tests: `tests/filecopy-test.js` (no real clipboard) and `tests/filepaste-test.js` (real paste into real browsers, GitHub Actions only).
+
 ## 1.3.0 — 2026-12-11
 
 - **New: task ranges.** Add a number to any command to export the latest N tasks instead of only the latest one: `/handoff 3`, `/handoff clean 3`, `/handoff clean 3 copy`, `/handoff clean 5 pdf`, in any word order.
