@@ -138,7 +138,12 @@ Add `copy` to an `html` or `pdf` command to copy **the saved file itself** to th
 
 **Where pasting the file has been verified.** On GitHub's test machines, handoff's own copy was followed by a real Ctrl+V / Cmd+V from the operating system into a test page, which received the file itself (name, type, size and contents; no path and no text), with Unicode, spaces and shell symbols in the path and a 20 MB file:
 
-BROWSER_TABLE
+| Browser | Windows 11 | macOS | Linux (X11) |
+|---|---|---|---|
+| Chrome | ✅ | ✅ | ✅ |
+| Edge | ✅ | ✅ | not verified |
+| Firefox | ✅ | ✅ (in one test run, 1 paste in 24 arrived empty; pasting again is the remedy) | ✅ |
+| Safari | — | ✅ | — |
 
 **Not verified:**
 - **ChatGPT itself.** ChatGPT's message box reads a pasted file the standard browser way, as the test page does, but automated tests cannot sign in to ChatGPT. Try it once with your own account.
