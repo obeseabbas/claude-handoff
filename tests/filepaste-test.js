@@ -110,8 +110,13 @@ async function paste(name, exe) {
   child.on("error", () => {});
   for (let i = 0; i < 60 && loads === before; i++) await sleep(250); // the page has loaded
   await sleep(name === "firefox" || name === "safari" ? 3000 : 1500);
-  const k = osPaste(name);
+  let k = osPaste(name);
   for (let i = 0; i < 60 && !lastResult; i++) await sleep(250);
+  // No paste event at all means the automated key press did not reach the page (window focus
+  // on the CI desktop), not a clipboard result: an empty clipboard still fires a paste event.
+  // Press it once more; an empty or wrong paste still fails.
+  let keyRetried = false;
+  if (!lastResult) { keyRetried = true; k = osPaste(name); for (let i = 0; i < 40 && !lastResult; i++) await sleep(250); }
   let retry;
   if (lastResult && !(lastResult.files || []).length && MAC && name === "firefox") {
     const first = lastResult; lastResult = null;
@@ -120,7 +125,7 @@ async function paste(name, exe) {
     retry = { files: ((lastResult || {}).files || []).length, types: (lastResult || {}).types };
     lastResult = first;
   }
-  const r = lastResult ? { ...lastResult, thisLoad: loads, ...(retry ? { retry } : {}) } : { error: "no paste event", key: k, pageLoaded: loads > before };
+  const r = lastResult ? { ...lastResult, thisLoad: loads, ...(retry ? { retry } : {}), ...(keyRetried ? { keyRetried } : {}) } : { error: "no paste event", key: k, pageLoaded: loads > before };
   quit(name, child);
   await sleep(2000);
   return r;
