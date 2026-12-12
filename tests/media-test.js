@@ -261,8 +261,8 @@ check("parser: the 8 multimedia commands and the 8 existing ones are recognised"
     }
   }
 });
-check("parser: html/pdf cannot be combined with copy, each other or themselves", () => {
-  for (const a of ["html copy", "copy pdf", "html pdf", "pdf html", "html html", "pdf pdf", "htm", "pdfs", "clean html copy"]) assert.strictEqual(H.detectMode({ hook_event_name: "UserPromptSubmit", prompt: "/handoff " + a }), "usage", a);
+check("parser: html/pdf cannot be combined with each other or themselves (copy can: tests/filecopy-test.js)", () => {
+  for (const a of ["html pdf", "pdf html", "html html", "pdf pdf", "htm", "pdfs", "copy copy html", "html copy pdf"]) assert.strictEqual(H.detectMode({ hook_event_name: "UserPromptSubmit", prompt: "/handoff " + a }), "usage", a);
 });
 
 // =========================================================================================

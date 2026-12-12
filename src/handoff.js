@@ -2,7 +2,7 @@
 // /handoff — deterministic transcript exporter for Claude Code.
 //
 // Runs as a UserPromptSubmit (and UserPromptExpansion) hook. For any prompt other than
-// `/handoff [clean] [all] [copy | html | pdf]` it exits 0 with no output, so the prompt goes on untouched.
+// `/handoff [clean] [all | N] [copy] [html | pdf]` it exits 0 with no output, so the prompt goes on untouched.
 // For /handoff it reads the session's JSONL transcript, writes one UTF-8 .txt file to
 // "<Desktop>/Claude Handoffs" (or $HANDOFF_OUT_DIR), and blocks the prompt, so no model
 // request is made. Clean mode lives in clean.js. With `copy`, the saved file's text is also
@@ -19,6 +19,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
+const { pathToFileURL } = require("url");
 const { execFileSync, spawnSync } = require("child_process");
 
 // Matched against the trimmed prompt; linear time on any input.
@@ -62,7 +63,7 @@ function main() {
     // No suppressOriginalPrompt here: the typed text is shown back, so nothing is lost.
     return block(
       (usageWhy ? usageWhy + ".\n" : "") +
-      "Usage: /handoff (latest task) | /handoff N (the latest N tasks, for example /handoff 3) | /handoff all (entire session) | /handoff clean (latest task, compact) | /handoff clean N | /handoff clean all (entire session, compact). Add copy to any of these to also copy the export to the clipboard, or html or pdf to export one file with the session's images instead of text (copy cannot be combined with html or pdf). The words and the number can be in any order.",
+      "Usage: /handoff (latest task) | /handoff N (the latest N tasks, for example /handoff 3) | /handoff all (entire session) | /handoff clean (latest task, compact) | /handoff clean N | /handoff clean all (entire session, compact). Add copy to any of these to also copy the export to the clipboard: the text, or with html or pdf the file itself, ready to paste as an attachment. Add html or pdf to export one file with the session's images instead of text. The words and the number can be in any order.",
       { keepPrompt: true }
     );
   }
@@ -77,8 +78,9 @@ function main() {
       tasks: mode.tasks,
       format: mode.format || "txt",
     });
-    // Only when asked for (`copy`): the saved file's exact text, after the file is written.
-    if (mode.copy) result.copy = copyToClipboard(fs.readFileSync(result.file, "utf8"));
+    // Only when asked for (`copy`), after the file is written: a text export's exact text, or
+    // an html/pdf export's file itself (the file actually saved: HTML when the PDF fell back).
+    if (mode.copy) result.copy = result.media ? copyFileToClipboard(result.file) : copyToClipboard(fs.readFileSync(result.file, "utf8"));
     block(resultMessage(result));
   } catch (err) {
     block(`/handoff failed: ${err && err.message ? err.message : String(err)}`);
@@ -105,8 +107,13 @@ function resultMessage(r) {
   return head + `Reduction: none (clean is ${more}% larger: its section headers and any project status/documentation files it adds outweigh what it leaves out)${sync}`;
 }
 
-function copyNote(c) {
+function copyNote(c, r) {
   if (!c) return "";
+  if (c.ok && c.kind === "file") {
+    const what = c.ext === "pdf" ? "PDF" : "HTML";
+    const fallback = r && r.media && r.media.format === "pdf" && c.ext !== "pdf" ? " This is the HTML file, because the PDF was not created." : "";
+    return `\nCopied the ${what} file to the clipboard (with ${c.tool}).${fallback} Paste it with ${process.platform === "darwin" ? "Cmd+V" : "Ctrl+V"} into a chat or an upload box to attach it. The clipboard refers to the saved file, so keep the file until you have pasted it.`;
+  }
   if (c.ok) return `\nCopied to the clipboard (${c.chars.toLocaleString("en-US")} characters, with ${c.tool}).`;
   return `\nWarning: NOT copied to the clipboard: ${c.why}. The export was saved to the file above.`;
 }
@@ -130,12 +137,12 @@ function mediaMessage(r) {
   if (m.format === "pdf") lines.push(m.pdf.ok ? `PDF printed with ${m.pdf.browser} (offline, temporary profile).` : `Warning: the PDF was NOT created: ${m.pdf.why}. The HTML version was saved instead (open it in a browser and print it to PDF).`);
   lines.push("Warning: images are not redacted. Screenshots and pictures may show passwords, keys or personal information.");
   if (r.synced) lines.push("Note: this folder looks cloud-synced, so the export may be uploaded. Set HANDOFF_OUT_DIR to keep exports local.");
-  return lines.join("\n");
+  return lines.join("\n") + copyNote(r.copy, r);
 }
 
 // Returns null (not /handoff), "usage" (bad arguments; usageWhy may say why) or
 // { all, clean, copy } (plus format "html" or "pdf", and tasks N, when asked for). Each word
-// may appear once, in any order; copy, html and pdf exclude each other; a number of tasks
+// may appear once, in any order; html and pdf exclude each other; a number of tasks
 // (1 to MAX_TASKS, digits only) excludes all.
 const MAX_TASKS = 9999;
 let usageWhy = "";
@@ -161,7 +168,6 @@ function parseArgs(args) {
       return "usage";
     } else return "usage";
   }
-  if (mode.format && mode.copy) return "usage";
   if (mode.all && mode.tasks) {
     usageWhy = "Use either all (the entire session) or a number of tasks, not both";
     return "usage";
@@ -1266,8 +1272,19 @@ function copyToClipboard(text) {
   try {
     const prog = clipboardProgram();
     if (!prog.file) return { ok: false, why: prog.why };
+    const r = runClipboardProgram(prog, prog.encode(text));
+    return r.ok ? { ok: true, tool: prog.tool, chars: [...text].length } : r;
+  } catch (err) {
+    return { ok: false, why: `unexpected error (${err && err.message ? err.message : String(err)})` };
+  }
+}
+
+// The only place a clipboard program is started: by absolute path, no shell, the data on
+// standard input only, the home folder as working folder, and a hard time limit.
+function runClipboardProgram(prog, input) {
+  {
     const r = spawnSync(prog.file, prog.args, {
-      input: prog.encode(text),
+      input,
       // No pipes back: X11/Wayland clipboard programs leave a process running that owns the
       // clipboard, and an open pipe would make this call wait for it.
       stdio: ["pipe", "ignore", "ignore"],
@@ -1276,11 +1293,87 @@ function copyToClipboard(text) {
       timeout: CLIP_TIMEOUT_MS,
       killSignal: "SIGKILL", // a program that ignores SIGTERM must not outlast the timeout
       cwd: os.homedir(),
-      env: { ...process.env, ...(prog.env || {}) },
+      env: prog.fullEnv || { ...process.env, ...(prog.env || {}) },
     });
     if (r.error) return { ok: false, why: r.error.code === "ETIMEDOUT" ? `${prog.tool} did not finish within ${CLIP_TIMEOUT_MS / 1000} s` : `${prog.tool} could not be run (${r.error.code || r.error.message})` };
-    if (r.status !== 0) return { ok: false, why: r.signal ? `${prog.tool} was stopped (${r.signal})` : `${prog.tool} exited with code ${r.status}` };
-    return { ok: true, tool: prog.tool, chars: [...text].length };
+    if (r.status !== 0) return { ok: false, why: r.signal ? `${prog.tool} was stopped (${r.signal})` : (prog.codes && prog.codes[r.status]) || `${prog.tool} exited with code ${r.status}` };
+    return { ok: true };
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// copy with html or pdf: the saved file itself, as a file attachment (what a file manager's
+// Copy puts on the clipboard), never its contents or a path as text. Each program is a fixed
+// system program run by absolute path; its script is a constant; the file's path reaches it
+// only as data (an environment variable, a separate argument, or standard input), never as
+// part of a script or command line that is interpreted.
+// ---------------------------------------------------------------------------------------
+
+// Windows PowerShell, no cmdlets (so no module is loaded from PSModulePath): .NET's clipboard
+// API puts a file-drop list on the clipboard, as File Explorer's Copy does, with "copy" (not
+// "move") as the preferred effect. The path comes from HANDOFF_CLIP_FILE. A system policy
+// that restricts PowerShell (Constrained Language Mode, AppLocker, WDAC) makes it fail: that
+// is reported, never worked around.
+const WIN_FILE_SCRIPT = "$ErrorActionPreference = 'Stop'; try { [void][System.Reflection.Assembly]::Load('System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'); $p = [System.Environment]::GetEnvironmentVariable('HANDOFF_CLIP_FILE'); if (-not [System.IO.File]::Exists($p)) { exit 4 }; $f = [System.Collections.Specialized.StringCollection]::new(); [void]$f.Add($p); $d = [System.Windows.Forms.DataObject]::new(); $d.SetFileDropList($f); $d.SetData('Preferred DropEffect', [System.IO.MemoryStream]::new([byte[]](1,0,0,0))); [System.Windows.Forms.Clipboard]::SetDataObject($d, $true, 10, 100); exit 0 } catch { exit 3 }";
+// macOS osascript (JavaScript for Automation): writes the file's URL to the general pasteboard,
+// as Finder's Copy does. The path is the script's first argument (always absolute, so it can
+// never be read as an option).
+const MAC_FILE_SCRIPT = "ObjC.import('AppKit'); function run(argv) { var p = argv[0]; if (!$.NSFileManager.defaultManager.fileExistsAtPath(p)) throw new Error('missing'); var pb = $.NSPasteboard.generalPasteboard; pb.clearContents; if (!pb.writeObjects($([$.NSURL.fileURLWithPath(p)]))) throw new Error('not written'); return ''; }";
+
+// The program for copying a file on this system, or { why } if there is none.
+function fileClipboardProgram(file, env = process.env, platform = process.platform) {
+  if (platform === "win32") {
+    const root = env.SystemRoot || env.windir || "C:\\Windows";
+    if (!/^[A-Za-z]:[\\/]/.test(root) || isNetworkPath(root)) return { why: "the Windows folder (SystemRoot) is not a local drive path" };
+    const ps = path.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    if (!fs.existsSync(ps)) return { why: `${ps} was not found` };
+    // The caller's environment, minus any HANDOFF_CLIP_FILE or PSModulePath (in any letter
+    // case: Windows treats them alike), plus the file and the system module folder only.
+    const fullEnv = {};
+    for (const [k, v] of Object.entries(env)) if (!/^(?:handoff_clip_file|psmodulepath)$/i.test(k)) fullEnv[k] = v;
+    fullEnv.HANDOFF_CLIP_FILE = file;
+    fullEnv.PSModulePath = path.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "Modules");
+    return {
+      file: ps, tool: "PowerShell", fullEnv, input: Buffer.alloc(0),
+      args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-Command", WIN_FILE_SCRIPT],
+      codes: { 3: "Windows did not accept the file for the clipboard (the clipboard may be in use by another program, or a system policy may restrict PowerShell)", 4: "the export file was not found when it was copied" },
+    };
+  }
+  if (platform === "darwin") {
+    if (!fs.existsSync("/usr/bin/osascript")) return { why: "/usr/bin/osascript was not found" };
+    return { file: "/usr/bin/osascript", tool: "osascript", input: Buffer.alloc(0), args: ["-l", "JavaScript", "-e", MAC_FILE_SCRIPT, file], codes: { 1: "macOS did not accept the file for the clipboard (osascript exited with code 1)" } };
+  }
+  // Linux and other systems: a text/uri-list with the file's URL (RFC 2483: CRLF line end),
+  // which browsers read as a pasted file.
+  const uri = Buffer.from(pathToFileURL(file).href + "\r\n", "utf8");
+  const tried = [];
+  if (env.WAYLAND_DISPLAY) {
+    const p = trustedPosixProgram("wl-copy");
+    if (p) return { file: p, tool: "wl-copy", input: uri, args: ["--type", "text/uri-list"] };
+    tried.push("wl-copy");
+  }
+  if (env.DISPLAY) {
+    const x = trustedPosixProgram("xclip");
+    if (x) return { file: x, tool: "xclip", input: uri, args: ["-selection", "clipboard", "-t", "text/uri-list", "-in"] };
+    tried.push("xclip");
+    if (trustedPosixProgram("xsel")) return { why: "xsel can copy only text, not a file; install xclip to copy files" };
+  }
+  if (!tried.length) return { why: "no graphical session was found (neither WAYLAND_DISPLAY nor DISPLAY is set)" };
+  return { why: `no trusted ${tried.join(" or ")} was found in ${CLIP_DIRS.join(", ")}` };
+}
+
+// Returns { ok: true, kind: "file", tool, ext } or { ok: false, why }. Never throws.
+function copyFileToClipboard(file) {
+  try {
+    if (typeof file !== "string" || !path.isAbsolute(file) || file.includes("\0")) return { ok: false, why: "the export's path is not a local absolute path" };
+    if (isNetworkPath(file)) return { ok: false, why: "the export is on a network path" };
+    let st;
+    try { st = fs.lstatSync(file); } catch { return { ok: false, why: "the export file was not found when it was copied" }; }
+    if (!st.isFile()) return { ok: false, why: "the export is not a regular file" };
+    const prog = fileClipboardProgram(file);
+    if (!prog.file) return { ok: false, why: prog.why };
+    const r = runClipboardProgram(prog, prog.input);
+    return r.ok ? { ok: true, kind: "file", tool: prog.tool, ext: path.extname(file).slice(1).toLowerCase() } : r;
   } catch (err) {
     return { ok: false, why: `unexpected error (${err && err.message ? err.message : String(err)})` };
   }
@@ -1293,7 +1386,7 @@ function formatSize(bytes) {
   return u === 0 ? `${bytes} bytes` : `${v.toFixed(1)} ${units[u]} (${bytes.toLocaleString("en-US")} bytes)`;
 }
 
-module.exports = { exportHandoff, detectMode, isGenuinePrompt, redact, readProjectFile, readImageFile, isNetworkPath, safeName, resultMessage, desktopDirForTest: desktopDir, clipboardProgram, copyToClipboard };
+module.exports = { exportHandoff, detectMode, isGenuinePrompt, redact, readProjectFile, readImageFile, isNetworkPath, safeName, resultMessage, desktopDirForTest: desktopDir, clipboardProgram, copyToClipboard, fileClipboardProgram, copyFileToClipboard };
 
 if (require.main === module) {
   try {

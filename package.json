@@ -14,7 +14,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "node tests/redact-test.js && node tests/install-test.js && node tests/clean-test.js && node tests/security-test.js && node tests/clipboard-test.js && node tests/media-test.js && node tests/tasks-test.js",
+    "test": "node tests/redact-test.js && node tests/install-test.js && node tests/clean-test.js && node tests/security-test.js && node tests/clipboard-test.js && node tests/media-test.js && node tests/tasks-test.js && node tests/filecopy-test.js",
     "install-handoff": "node src/install.js",
     "uninstall-handoff": "node src/install.js --uninstall"
   },
