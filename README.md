@@ -141,9 +141,11 @@ Add `copy` to an `html` or `pdf` command to copy **the saved file itself** to th
 | Browser | Windows 11 | macOS | Linux (X11) |
 |---|---|---|---|
 | Chrome | ✅ | ✅ | ✅ |
-| Edge | ✅ | ✅ | not verified |
+| Edge | ✅ | ✅ (rarely a paste arrives empty: 1 in 24 in tests; press Cmd+V again) | not verified |
 | Firefox | ✅ | ✅ (occasionally a paste arrives empty: 1 to 2 in 24 in tests; press Cmd+V again) | ✅ |
 | Safari | — | ✅ | — |
+
+These results come from automated tests on a few machines, not a guarantee: browser updates and system settings can change how a pasted file is handled. If a paste does not attach the file, press Ctrl+V / Cmd+V again, or drag the saved file into the chat.
 
 **ChatGPT on the web:** checked by hand once, on Windows 11: `/handoff clean 3 copy pdf`, then Ctrl+V in ChatGPT's message box attached the PDF, and ChatGPT read all 11 pages. Automated tests cannot sign in to ChatGPT, so this is not re-checked on every change, or on macOS or Linux.
 
