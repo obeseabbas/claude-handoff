@@ -7,9 +7,10 @@
 //
 // Required: every browser installed on the runner receives every file (Unicode, spaces and
 // shell metacharacters in the path; a 20 MB file). Informational only: Edge on Linux (it does
-// not open a window on the runner), Firefox on macOS (investigated: see FIREFOX_MAC_REPS), and a
-// Wayland clipboard read-back.
+// not open a window on the runner), Firefox on macOS (investigated: see FIREFOX_MAC_REPS), and
+// Wayland (sway headless: read-back and a real paste).
 "use strict";
+const nfc = (s) => String(s || "").normalize("NFC");
 if (process.env.GITHUB_ACTIONS !== "true") { console.error("filepaste-test: CI only (it overwrites the system clipboard)"); process.exit(2); }
 const fs = require("fs"), os = require("os"), path = require("path"), http = require("http");
 const { spawn, spawnSync } = require("child_process");
@@ -56,7 +57,7 @@ const PS = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "Windo
 
 // Test-only read-back of what is on the clipboard now (handoff itself never reads it).
 function readBack() {
-  if (WIN) return run(PS, ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Format FileDropList | ForEach-Object FullName"]).out;
+  if (WIN) return run(PS, ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::GetFileDropList() | ForEach-Object { $_ }"]).out;
   if (MAC) return run("/usr/bin/osascript", ["-l", "JavaScript", "-e", "ObjC.import('AppKit'); var u = $.NSPasteboard.generalPasteboard.readObjectsForClassesOptions($([$.NSURL]), $()); u.count ? u.objectAtIndex(0).path.js : ''"]).out;
   return decodeURI(run("/usr/bin/xclip", ["-selection", "clipboard", "-o", "-t", "text/uri-list"]).out.replace(/^file:\/\//, "").trim());
 }
@@ -111,7 +112,15 @@ async function paste(name, exe) {
   await sleep(name === "firefox" || name === "safari" ? 3000 : 1500);
   const k = osPaste(name);
   for (let i = 0; i < 60 && !lastResult; i++) await sleep(250);
-  const r = lastResult ? { ...lastResult, thisLoad: loads } : { error: "no paste event", key: k, pageLoaded: loads > before };
+  let retry;
+  if (lastResult && !(lastResult.files || []).length && MAC && name === "firefox") {
+    const first = lastResult; lastResult = null;
+    await sleep(1000); osPaste(name);
+    for (let i = 0; i < 40 && !lastResult; i++) await sleep(250);
+    retry = { files: ((lastResult || {}).files || []).length, types: (lastResult || {}).types };
+    lastResult = first;
+  }
+  const r = lastResult ? { ...lastResult, thisLoad: loads, ...(retry ? { retry } : {}) } : { error: "no paste event", key: k, pageLoaded: loads > before };
   quit(name, child);
   await sleep(2000);
   return r;
@@ -129,7 +138,7 @@ const log = (o) => { results.push(o); console.log(JSON.stringify(o)); };
   for (const [kind, file] of Object.entries(files)) {
     const c = H.copyFileToClipboard(file);
     const back = readBack();
-    log({ step: "copy+readback", kind, ok: c.ok && back === file, copy: c, readBack: back === file ? "same path" : back });
+    log({ step: "copy+readback", kind, ok: c.ok && nfc(back) === nfc(file), copy: c, readBack: nfc(back) === nfc(file) ? "same path" : back });
   }
 
   // 2. Real keystrokes into real browsers.
@@ -142,8 +151,8 @@ const log = (o) => { results.push(o); console.log(JSON.stringify(o)); };
       const got = await paste(name, exe);
       const f = (got.files || [])[0];
       const size = fs.statSync(file).size;
-      const ok = c.ok && !!f && got.files.length === 1 && f.name === path.basename(file) && f.size === size && (kind === "html" ? f.head.startsWith("<!doctype") : f.head.startsWith("%PDF-")) && !got.text && !got.uris;
-      log({ step: "paste", browser: name, kind, rep: i, ok, informational: informational(name), copy: c.ok ? c.tool : c.why, got: { ...got, files: (got.files || []).map((x) => ({ ...x, name: x.name === path.basename(file) ? "(same name)" : x.name })) } });
+      const ok = c.ok && !!f && got.files.length === 1 && nfc(f.name) === nfc(path.basename(file)) && f.size === size && (kind === "html" ? f.head.startsWith("<!doctype") : f.head.startsWith("%PDF-")) && !got.text && !got.uris;
+      log({ step: "paste", browser: name, kind, rep: i, ok, informational: informational(name), copy: c.ok ? c.tool : c.why, got: { ...got, files: (got.files || []).map((x) => ({ ...x, name: nfc(x.name) === nfc(path.basename(file)) ? "(same name)" : x.name })) } });
     }
   }
 
@@ -157,13 +166,18 @@ const log = (o) => { results.push(o); console.log(JSON.stringify(o)); };
     log({ step: "deleted-after-copy", browser: "chrome", informational: true, receivedFiles: (got.files || []).length, got });
   }
 
-  // 4. Wayland (informational): copy under a headless Weston compositor and read it back.
-  if (process.platform === "linux" && fs.existsSync("/usr/bin/weston") && fs.existsSync("/usr/bin/wl-copy")) {
+  // 4. Wayland (informational): handoff's wl-copy under a headless sway, a read-back, and real
+  // keystrokes (wtype) into Chrome and Firefox running as Wayland clients.
+  if (process.platform === "linux" && fs.existsSync("/usr/bin/sway") && fs.existsSync("/usr/bin/wl-copy")) {
     const xdg = fs.mkdtempSync(path.join(work, "xdg-"));
     fs.chmodSync(xdg, 0o700);
-    const wenv = { ...process.env, XDG_RUNTIME_DIR: xdg, WAYLAND_DISPLAY: "wayland-handoff", DISPLAY: "" };
-    const weston = spawn("/usr/bin/weston", ["--backend=headless", "--socket=wayland-handoff", "--idle-time=0"], { env: wenv, stdio: "ignore" });
-    await sleep(3000);
+    const conf = path.join(work, "sway.conf");
+    fs.writeFileSync(conf, "output * resolution 1280x800\n");
+    const senv = { ...process.env, XDG_RUNTIME_DIR: xdg, WLR_BACKENDS: "headless", WLR_LIBINPUT_NO_DEVICES: "1", WLR_RENDERER: "pixman", DISPLAY: "" };
+    const weston = spawn("/usr/bin/sway", ["-c", conf], { env: senv, stdio: "ignore" });
+    let sock = "";
+    for (let i = 0; i < 40 && !sock; i++) { await sleep(250); sock = (fs.readdirSync(xdg).find((n) => /^wayland-\d+$/.test(n)) || ""); }
+    const wenv = { ...senv, WAYLAND_DISPLAY: sock };
     const saved = { ...process.env };
     Object.assign(process.env, wenv);
     const prog = H.fileClipboardProgram(files.pdf, wenv, "linux");
@@ -171,8 +185,35 @@ const log = (o) => { results.push(o); console.log(JSON.stringify(o)); };
     const back = run("/usr/bin/wl-paste", ["--type", "text/uri-list"], { env: wenv, timeout: 5000 });
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);
+    log({ step: "wayland-readback", informational: true, socket: sock, tool: prog.tool || prog.why, copy: c, ok: c.ok && decodeURI(back.out.replace(/^file:\/\//, "").trim()) === files.pdf, readBack: back });
+    if (c.ok && fs.existsSync("/usr/bin/wtype")) {
+      for (const [name, args] of [["chrome", ["--ozone-platform=wayland"]], ["firefox", []]]) {
+        const exe = browsers[name];
+        if (!fs.existsSync(exe)) continue;
+        for (const [kind, file] of [["pdf", files.pdf], ["html", files.html]]) {
+          Object.assign(process.env, wenv);
+          const cc = H.copyFileToClipboard(file);
+          for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+          Object.assign(process.env, saved);
+          lastResult = null;
+          const prof = fs.mkdtempSync(path.join(work, "wprof-"));
+          const env = name === "firefox" ? { ...wenv, MOZ_ENABLE_WAYLAND: "1" } : wenv;
+          if (name === "firefox") fs.writeFileSync(path.join(prof, "user.js"), FIREFOX_PREFS);
+          const child = spawn(exe, name === "firefox" ? ["-no-remote", "-profile", prof, pageUrl] : [...args, `--user-data-dir=${prof}`, "--no-first-run", "--no-default-browser-check", pageUrl], { env, stdio: "ignore" });
+          child.on("error", () => {});
+          await sleep(name === "firefox" ? 10000 : 7000);
+          const k = run("/usr/bin/wtype", ["-M", "ctrl", "v", "-m", "ctrl"], { env: wenv });
+          for (let i = 0; i < 40 && !lastResult; i++) await sleep(250);
+          const got = lastResult || { error: "no paste event", key: k };
+          try { child.kill("SIGKILL"); } catch {}
+          run("/usr/bin/pkill", ["-f", "wprof-"]);
+          await sleep(1500);
+          const fl = (got.files || [])[0];
+          log({ step: "wayland-paste", informational: true, browser: name, kind, copy: cc.ok ? cc.tool : cc.why, ok: !!fl && nfc(fl.name) === nfc(path.basename(file)) && fl.size === fs.statSync(file).size, got: { ...got, files: (got.files || []).map((x) => ({ ...x, name: "(" + (nfc(x.name) === nfc(path.basename(file)) ? "same" : "other") + " name)" })) } });
+        }
+      }
+    }
     try { weston.kill(); } catch {}
-    log({ step: "wayland-readback", informational: true, tool: prog.tool || prog.why, copy: c, ok: c.ok && decodeURI(back.out.replace(/^file:\/\//, "").trim()) === files.pdf, readBack: back });
   }
 
   server.close();

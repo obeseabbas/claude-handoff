@@ -1282,23 +1282,21 @@ function copyToClipboard(text) {
 // The only place a clipboard program is started: by absolute path, no shell, the data on
 // standard input only, the home folder as working folder, and a hard time limit.
 function runClipboardProgram(prog, input) {
-  {
-    const r = spawnSync(prog.file, prog.args, {
-      input,
-      // No pipes back: X11/Wayland clipboard programs leave a process running that owns the
-      // clipboard, and an open pipe would make this call wait for it.
-      stdio: ["pipe", "ignore", "ignore"],
-      shell: false,
-      windowsHide: true,
-      timeout: CLIP_TIMEOUT_MS,
-      killSignal: "SIGKILL", // a program that ignores SIGTERM must not outlast the timeout
-      cwd: os.homedir(),
-      env: prog.fullEnv || { ...process.env, ...(prog.env || {}) },
-    });
-    if (r.error) return { ok: false, why: r.error.code === "ETIMEDOUT" ? `${prog.tool} did not finish within ${CLIP_TIMEOUT_MS / 1000} s` : `${prog.tool} could not be run (${r.error.code || r.error.message})` };
-    if (r.status !== 0) return { ok: false, why: r.signal ? `${prog.tool} was stopped (${r.signal})` : (prog.codes && prog.codes[r.status]) || `${prog.tool} exited with code ${r.status}` };
-    return { ok: true };
-  }
+  const r = spawnSync(prog.file, prog.args, {
+    input,
+    // No pipes back: X11/Wayland clipboard programs leave a process running that owns the
+    // clipboard, and an open pipe would make this call wait for it.
+    stdio: ["pipe", "ignore", "ignore"],
+    shell: false,
+    windowsHide: true,
+    timeout: CLIP_TIMEOUT_MS,
+    killSignal: "SIGKILL", // a program that ignores SIGTERM must not outlast the timeout
+    cwd: os.homedir(),
+    env: prog.fullEnv || { ...process.env, ...(prog.env || {}) },
+  });
+  if (r.error) return { ok: false, why: r.error.code === "ETIMEDOUT" ? `${prog.tool} did not finish within ${CLIP_TIMEOUT_MS / 1000} s` : `${prog.tool} could not be run (${r.error.code || r.error.message})` };
+  if (r.status !== 0) return { ok: false, why: r.signal ? `${prog.tool} was stopped (${r.signal})` : (prog.codes && prog.codes[r.status]) || `${prog.tool} exited with code ${r.status}` };
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1328,7 +1326,10 @@ function fileClipboardProgram(file, env = process.env, platform = process.platfo
     const ps = path.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     if (!fs.existsSync(ps)) return { why: `${ps} was not found` };
     // The caller's environment, minus any HANDOFF_CLIP_FILE or PSModulePath (in any letter
-    // case: Windows treats them alike), plus the file and the system module folder only.
+    // case: Windows treats them alike), plus the file. PSModulePath is set to the system module
+    // folder (Windows PowerShell still adds its own Program Files folder, writable only by
+    // administrators); the script uses no cmdlets, so no module is loaded either way. Anything
+    // else, including a PowerShell lockdown setting, passes unchanged.
     const fullEnv = {};
     for (const [k, v] of Object.entries(env)) if (!/^(?:handoff_clip_file|psmodulepath)$/i.test(k)) fullEnv[k] = v;
     fullEnv.HANDOFF_CLIP_FILE = file;

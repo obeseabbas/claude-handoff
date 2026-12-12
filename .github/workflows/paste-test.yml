@@ -28,11 +28,11 @@ jobs:
           node-version: 22
           package-manager-cache: false
       # Linux: a virtual X display, xclip (as handoff uses it), xdotool to press the key, and
-      # Weston + wl-clipboard for an informational Wayland read-back. CI-only packages.
+      # sway + wl-clipboard + wtype for an informational Wayland check. CI-only packages.
       - name: Real paste (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq xclip xvfb xdotool weston wl-clipboard
+          sudo apt-get update -qq && sudo apt-get install -y -qq xclip xvfb xdotool sway wl-clipboard wtype
           xvfb-run -a node tests/filepaste-test.js
       - name: Real paste (Windows, macOS)
         if: runner.os != 'Linux'
