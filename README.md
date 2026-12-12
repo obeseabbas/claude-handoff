@@ -145,8 +145,9 @@ Add `copy` to an `html` or `pdf` command to copy **the saved file itself** to th
 | Firefox | ✅ | ✅ (occasionally a paste arrives empty: 1 to 2 in 24 in tests; press Cmd+V again) | ✅ |
 | Safari | — | ✅ | — |
 
+**ChatGPT on the web:** checked by hand once, on Windows 11: `/handoff clean 3 copy pdf`, then Ctrl+V in ChatGPT's message box attached the PDF, and ChatGPT read all 11 pages. Automated tests cannot sign in to ChatGPT, so this is not re-checked on every change, or on macOS or Linux.
+
 **Not verified:**
-- **ChatGPT itself.** ChatGPT's message box reads a pasted file the standard browser way, as the test page does, but automated tests cannot sign in to ChatGPT. Try it once with your own account.
 - **The ChatGPT desktop apps** and other non-browser apps.
 - **Linux on Wayland** (`wl-copy`): the clipboard contents are checked, but pasting into a browser is not. **Edge on Linux**: it does not open a window on the test machine.
 - Other websites accept pasted files only if they were built to.
