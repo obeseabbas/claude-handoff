@@ -142,7 +142,7 @@ Add `copy` to an `html` or `pdf` command to copy **the saved file itself** to th
 |---|---|---|---|
 | Chrome | ✅ | ✅ | ✅ |
 | Edge | ✅ | ✅ | not verified |
-| Firefox | ✅ | ✅ (in one test run, 1 paste in 24 arrived empty; pasting again is the remedy) | ✅ |
+| Firefox | ✅ | ✅ (occasionally a paste arrives empty: 1 to 2 in 24 in tests; press Cmd+V again) | ✅ |
 | Safari | — | ✅ | — |
 
 **Not verified:**
