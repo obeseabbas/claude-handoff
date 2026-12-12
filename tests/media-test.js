@@ -572,7 +572,7 @@ async function listenerHits(htmlText, { realFlags }) {
   srv.close();
   const ok = fs.existsSync(path.join(work, "out.pdf"));
   try { fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
-  return { hits, ok, remotes: os_.remotes, osSupported: os_.supported };
+  return { hits, ok, remotes: os_.remotes, owners: os_.owners || [], osSupported: os_.supported };
 }
 const PROBE = '<!DOCTYPE html><p>probe</p><img src="http://127.0.0.1:PORT/a.png"><img src="http://localhost:PORT/b.png">';
 check("pdf: the browser makes no network connection (control without the flags does)", async () => {
@@ -590,8 +590,8 @@ check("pdf: the browser makes no network connection (control without the flags d
   // any route (its own network stack or the operating system's).
   console.log("INFO  OS-level connection watch: " + (exp.osSupported ? "on" : "not available here") + "; non-loopback endpoints: " + JSON.stringify([...probe.remotes, ...exp.remotes]));
   if (exp.osSupported) {
-    assert.deepStrictEqual(probe.remotes, [], "probe: remote connections " + probe.remotes.join(", "));
-    assert.deepStrictEqual(exp.remotes, [], "export: remote connections " + exp.remotes.join(", "));
+    assert.deepStrictEqual(probe.remotes, [], "probe: remote connections (endpoint, process) " + probe.owners.join(", "));
+    assert.deepStrictEqual(exp.remotes, [], "export: remote connections (endpoint, process) " + exp.owners.join(", "));
   }
 });
 
