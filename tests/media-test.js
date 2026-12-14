@@ -503,7 +503,29 @@ check("pdf: printed locally, searchable, with images and page numbers; temporary
   assert.ok(s.startsWith("%PDF-") && /%%EOF\s*$/.test(s.slice(-32)));
   assert.ok(/\/ToUnicode/.test(s), "searchable text");
   assert.ok((s.match(/\/Subtype\s*\/Image/g) || []).length >= 5, "images");
-  assert.ok(!/\/JavaScript|\/JS\b|\/Launch|\/EmbeddedFile|\/OpenAction|\/AA\b|\/URI\s*\(http/.test(s), "no active PDF content");
+  // Actions and scripts can only be keys in the PDF's object dictionaries, never inside the
+  // compressed bytes of page or image streams (random-looking data, where "/JS" or "/AA" turns up
+  // by chance: about 1 in 4 random 3 MB blocks). So stream contents are left out, except object
+  // streams (/ObjStm), which hold dictionaries: those are decompressed and scanned too.
+  const ACTIVE = /\/JavaScript|\/JS\b|\/Launch|\/EmbeddedFile|\/OpenAction|\/AA\b|\/URI\s*\(http/;
+  let dicts = "";
+  const objStreams = [];
+  let pos = 0;
+  for (const m of s.matchAll(/stream\r?\n/g)) {
+    if (m.index < pos) continue;
+    const before = s.slice(pos, m.index);
+    dicts += before;
+    const end = s.indexOf("endstream", m.index);
+    if (end < 0) break;
+    const dict = before.slice(before.lastIndexOf("<<"));
+    if (/\/Type\s*\/ObjStm/.test(dict)) objStreams.push(b.subarray(m.index + m[0].length, end));
+    pos = end + "endstream".length;
+  }
+  dicts += s.slice(pos);
+  for (const os of objStreams) { try { dicts += require("zlib").inflateSync(os).toString("latin1"); } catch { dicts += os.toString("latin1"); } }
+  const hit = ACTIVE.exec(dicts);
+  assert.ok(!hit, "no active PDF content" + (hit ? `: "${hit[0]}" in ${JSON.stringify(dicts.slice(Math.max(0, hit.index - 80), hit.index + 40))}` : ""));
+  assert.ok(dicts.length > 1000 && /\/Type\s*\/Catalog/.test(dicts), "the PDF's dictionaries were found and scanned");
   assert.match(pdfRun.reason, /PDF printed with/);
   assert.match(pdfRun.reason, /images are not redacted/i);
   assert.deepStrictEqual(fs.readdirSync(pdfSession.tmp), ["claude"], "nothing left in the temporary folder: " + JSON.stringify(fs.readdirSync(pdfSession.tmp)));
